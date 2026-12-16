@@ -7,8 +7,8 @@ export async function GET(request: Request) {
   const next = requestUrl.searchParams.get('next');
   const errorParam = requestUrl.searchParams.get('error_description') || requestUrl.searchParams.get('error');
 
-  // Handle forwarded proto/host from Vercel edge proxy
-  const forwardedProto = request.headers.get('x-forwarded-proto') || 'https';
+  // Handle forwarded proto/host from reverse proxies while preserving http on localhost
+  const forwardedProto = request.headers.get('x-forwarded-proto') || requestUrl.protocol.replace(':', '');
   const forwardedHost = request.headers.get('x-forwarded-host') || requestUrl.host;
   const baseUrl = `${forwardedProto}://${forwardedHost}`;
 

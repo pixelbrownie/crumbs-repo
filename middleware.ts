@@ -12,6 +12,22 @@ export async function middleware(request: NextRequest) {
     return supabaseResponse;
   }
 
+  const pathname = request.nextUrl.pathname;
+
+  // Skip Supabase network call when no auth session cookie exists or for API routes
+  const hasAuthCookie = request.cookies.getAll().some((c) => c.name.startsWith('sb-'));
+  if (pathname.startsWith('/api/')) {
+    return supabaseResponse;
+  }
+  if (!hasAuthCookie) {
+    if (pathname === '/') {
+      const url = request.nextUrl.clone();
+      url.pathname = '/login';
+      return NextResponse.redirect(url);
+    }
+    return supabaseResponse;
+  }
+
   try {
     const supabase = createServerClient(
       supabaseUrl,
@@ -34,19 +50,30 @@ export async function middleware(request: NextRequest) {
       }
     );
 
+    // Guard getUser with a short timeout so slow/unreachable Supabase Auth never causes a 25s Vercel middleware timeout
+    const authResult = await Promise.race([
+      supabase.auth.getUser(),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
+    ]);
+
+    if (!authResult) {
+      console.warn('[middleware] Supabase auth.getUser timed out; skipping redirect');
+      return supabaseResponse;
+    }
+
     const {
       data: { user },
-    } = await supabase.auth.getUser();
+    } = authResult;
 
     // Redirect unauthenticated users from the dashboard to login
-    if (!user && request.nextUrl.pathname === '/') {
+    if (!user && pathname === '/') {
       const url = request.nextUrl.clone();
       url.pathname = '/login';
       return NextResponse.redirect(url);
     }
 
     // Redirect authenticated users away from login
-    if (user && request.nextUrl.pathname === '/login') {
+    if (user && pathname === '/login') {
       const url = request.nextUrl.clone();
       url.pathname = '/';
       return NextResponse.redirect(url);

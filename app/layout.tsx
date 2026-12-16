@@ -7,7 +7,7 @@ export const metadata: Metadata = {
   title: 'crumbs',
   description:
     'A minimalist, visual wishlist board. Save, categorize, and revisit the things you love.',
-  metadataBase: new URL('https://crumbs.vercel.app'),
+  metadataBase: new URL('https://crumbsbypixel.vercel.app'),
   manifest: '/manifest.json',
   icons: {
     icon: '/icon-192.png',
@@ -28,6 +28,7 @@ export default function RootLayout({
   return (
     <html
       lang="en"
+      data-scroll-behavior="smooth"
       className={`${GeistSans.variable} ${GeistMono.variable}`}
     >
       <body className="font-sans antialiased bg-canvas text-ink">

@@ -217,20 +217,34 @@ export default function LoginPage() {
   };
 
   const handleGoogle = async () => {
+    setMessage(null);
     setGoogleLoading(true);
-    const supabase = getSupabase();
-    const searchParams = new URLSearchParams(window.location.search);
-    const redirectTarget = searchParams.get('redirect') || searchParams.get('next');
-    const callbackUrl = new URL('/auth/callback', window.location.origin);
-    if (redirectTarget) {
-      callbackUrl.searchParams.set('next', redirectTarget);
-    }
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: 'google',
-      options: { redirectTo: callbackUrl.toString() },
-    });
-    if (error) {
-      setMessage({ type: 'error', text: error.message });
+    try {
+      const statusRes = await fetch('/api/auth/status', { cache: 'no-store' });
+      const statusData = await statusRes.json().catch(() => null);
+      if (!statusRes.ok || !statusData?.ok) {
+        throw new Error(
+          statusData?.error || 'Google sign-in is currently unavailable. Check your Supabase configuration.'
+        );
+      }
+
+      const supabase = getSupabase();
+      const searchParams = new URLSearchParams(window.location.search);
+      const redirectTarget = searchParams.get('redirect') || searchParams.get('next');
+      const callbackUrl = new URL('/auth/callback', window.location.origin);
+      if (redirectTarget) {
+        callbackUrl.searchParams.set('next', redirectTarget);
+      }
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: { redirectTo: callbackUrl.toString() },
+      });
+      if (error) {
+        throw error;
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to start Google sign-in.';
+      setMessage({ type: 'error', text: msg });
       setGoogleLoading(false);
     }
   };
