@@ -5,6 +5,7 @@ export const dynamic = 'force-dynamic';
 import { use, useState, useEffect, useMemo } from 'react';
 import { notFound, useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase';
+import { matchesCrumbQuery } from '@/lib/search';
 import Header from '@/components/Header';
 import MasonryGrid from '@/components/MasonryGrid';
 import CategoryTabs from '@/components/CategoryTabs';
@@ -75,6 +76,7 @@ export default function UserProfilePage({
   const [error, setError] = useState<string | null>(null);
 
   const [activeCategory, setActiveCategory] = useState<Category>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [copied, setCopied] = useState(false);
   const [avatarError, setAvatarError] = useState(false);
 
@@ -175,11 +177,15 @@ export default function UserProfilePage({
     }
   };
 
-  // Filter crumbs by selected category
+  // Filter crumbs by selected category and search query
   const filteredCrumbs = useMemo(() => {
-    if (activeCategory === 'all') return crumbs;
-    return crumbs.filter((c) => c.category?.toLowerCase() === activeCategory.toLowerCase());
-  }, [crumbs, activeCategory]);
+    return crumbs.filter((c) => {
+      if (activeCategory !== 'all' && c.category?.toLowerCase() !== activeCategory.toLowerCase()) {
+        return false;
+      }
+      return matchesCrumbQuery(c, searchQuery);
+    });
+  }, [crumbs, activeCategory, searchQuery]);
 
   const profileCustomCategories = useMemo(() => {
     return Array.from(
@@ -213,6 +219,8 @@ export default function UserProfilePage({
         activeCategory={activeCategory}
         onCategoryChange={setActiveCategory}
         customCategories={profileCustomCategories}
+        searchQuery={searchQuery}
+        onSearchChange={setSearchQuery}
         hideCategories
       />
 

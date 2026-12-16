@@ -50,6 +50,11 @@ export default function DashboardPage() {
 
   useEffect(() => {
     setMounted(true);
+    const params = new URLSearchParams(window.location.search);
+    const initialCat = params.get('category');
+    const initialQuery = params.get('q');
+    if (initialCat) setActiveCategory(initialCat as Category);
+    if (initialQuery) setSearchQuery(initialQuery);
   }, []);
 
   // Auth listener
@@ -110,12 +115,18 @@ export default function DashboardPage() {
     []
   );
 
-  // Trigger crumb fetch when filters change
+  const hasLoadedOnceRef = useRef(false);
+
+  // Trigger crumb fetch when category/collection change (immediate)
   useEffect(() => {
-    if (user) {
-      fetchCrumbs(activeCategory, activeCollection, searchQuery);
-      fetchCollections();
-    }
+    if (!user) return;
+    fetchCollections();
+    const showSpinner = !hasLoadedOnceRef.current;
+    hasLoadedOnceRef.current = true;
+    const timer = setTimeout(() => {
+      fetchCrumbs(activeCategory, activeCollection, searchQuery, showSpinner);
+    }, searchQuery.trim() ? 200 : 0);
+    return () => clearTimeout(timer);
   }, [user, activeCategory, activeCollection, searchQuery, fetchCrumbs, fetchCollections]);
 
   // Realtime subscription on `crumbs` table

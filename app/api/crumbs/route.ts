@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabaseServer';
 import { getCrumbImageUrl } from '@/lib/crumbImages';
 import { AI_CATEGORIES } from '@/types/crumb';
 import { detectCategoryFromText } from '@/lib/ai';
+import { matchesCrumbQuery } from '@/lib/search';
 
 function isHttpUrl(value: unknown): value is string {
   if (typeof value !== 'string') return false;
@@ -85,12 +86,6 @@ export async function GET(req: NextRequest) {
     query = query.contains('tags', [tag.toLowerCase()]);
   }
 
-  if (searchQuery) {
-    query = query.or(
-      `title.ilike.%${searchQuery}%,brand.ilike.%${searchQuery}%,item_type.ilike.%${searchQuery}%,category.ilike.%${searchQuery}%`
-    );
-  }
-
   // Auto-heal any stale pending crumbs (>15 seconds old) to avoid endless spinner
   try {
     const staleThreshold = new Date(Date.now() - 15000).toISOString();
@@ -110,9 +105,13 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
+  const filteredData = searchQuery
+    ? data.filter((crumb) => matchesCrumbQuery(crumb, searchQuery))
+    : data;
+
   try {
     const crumbs = await Promise.all(
-      data.map(async (crumb) => {
+      filteredData.map(async (crumb) => {
         let rawUrl = crumb.image_url;
         if (!rawUrl || rawUrl.includes('crumbsbypixel.vercel.app/placeholder.svg')) {
           rawUrl = crumb.original_image_url || '/placeholder.svg';

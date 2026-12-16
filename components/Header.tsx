@@ -1,12 +1,12 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
-import { useRouter } from 'next/navigation';
-import type { Category, Collection } from '@/types/crumb';
+import { useState, useEffect, useRef, useMemo } from 'react';
+import { useRouter, usePathname } from 'next/navigation';
+import { DEFAULT_CATEGORIES, type Category, type Collection, type Crumb } from '@/types/crumb';
 import CategoryTabs from './CategoryTabs';
 import AuthButton from './AuthButton';
 import type { User } from '@supabase/supabase-js';
-import { Search, X, UserPlus, UserCheck, Users, Loader2 } from 'lucide-react';
+import { Search, X, UserPlus, UserCheck, Users, Loader2, Tag, Sparkles } from 'lucide-react';
 import Link from 'next/link';
 
 interface HeaderProps {
@@ -52,14 +52,47 @@ export default function Header({
   hideCategories = false,
 }: HeaderProps) {
   const router = useRouter();
-  const [showSearch, setShowSearch] = useState(false);
+  const pathname = usePathname();
+  const [internalQuery, setInternalQuery] = useState('');
+  const isControlled = onSearchChange !== undefined;
+  const effectiveQuery = isControlled ? searchQuery : internalQuery;
+
+  const updateQuery = (next: string) => {
+    if (isControlled) {
+      onSearchChange?.(next);
+    } else {
+      setInternalQuery(next);
+    }
+  };
+
+  const [showSearch, setShowSearch] = useState(Boolean(searchQuery));
   const [searchedUsers, setSearchedUsers] = useState<SearchedUser[]>([]);
-  const [isSearchingUsers, setIsSearchingUsers] = useState(false);
-  const [showUserDropdown, setShowUserDropdown] = useState(false);
+  const [searchedCrumbs, setSearchedCrumbs] = useState<Crumb[]>([]);
+  const [isSearching, setIsSearching] = useState(false);
+  const [showDropdown, setShowDropdown] = useState(false);
   const [followLoadingMap, setFollowLoadingMap] = useState<Record<string, boolean>>({});
 
   const searchContainerRef = useRef<HTMLDivElement>(null);
   const debounceTimerRef = useRef<NodeJS.Timeout | null>(null);
+
+  useEffect(() => {
+    if (searchQuery) setShowSearch(true);
+  }, [searchQuery]);
+
+  // Match standard and custom categories/boards locally
+  const matchedCategories = useMemo(() => {
+    const raw = effectiveQuery.trim();
+    if (!raw || raw.startsWith('@')) return [];
+    const q = raw.toLowerCase();
+    const allCats = Array.from(
+      new Set([
+        ...DEFAULT_CATEGORIES.filter((c) => c !== 'all'),
+        ...customCategories.map((c) => c.toLowerCase().trim()).filter(Boolean),
+        ...collections.map((c) => c.name.toLowerCase().trim()).filter(Boolean),
+      ])
+    );
+    return allCats.filter((cat) => cat.includes(q)).slice(0, 5);
+  }, [effectiveQuery, customCategories, collections]);
 
   // Close dropdown when clicking outside
   useEffect(() => {
@@ -68,7 +101,7 @@ export default function Header({
         searchContainerRef.current &&
         !searchContainerRef.current.contains(event.target as Node)
       ) {
-        setShowUserDropdown(false);
+        setShowDropdown(false);
       }
     };
 
@@ -76,42 +109,64 @@ export default function Header({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // Search users debounced as query changes
+  // Search users (and user's own items when signed in) debounced as query changes
   useEffect(() => {
-    const q = searchQuery.trim();
-    if (!q) {
+    const raw = effectiveQuery.trim();
+    if (!raw) {
       setSearchedUsers([]);
-      setIsSearchingUsers(false);
-      setShowUserDropdown(false);
+      setSearchedCrumbs([]);
+      setIsSearching(false);
+      setShowDropdown(false);
       return;
     }
 
-    setShowUserDropdown(true);
-    setIsSearchingUsers(true);
+    setShowDropdown(true);
+    setIsSearching(true);
 
     if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+    const controller = new AbortController();
 
     debounceTimerRef.current = setTimeout(async () => {
       try {
-        const res = await fetch(`/api/users/search?q=${encodeURIComponent(q)}`);
-        if (res.ok) {
-          const data = await res.json();
+        const shouldSearchCrumbs = Boolean(user) && !raw.startsWith('@');
+        const [usersRes, crumbsRes] = await Promise.all([
+          fetch(`/api/users/search?q=${encodeURIComponent(raw)}`, { signal: controller.signal }),
+          shouldSearchCrumbs
+            ? fetch(`/api/crumbs?q=${encodeURIComponent(raw)}`, { signal: controller.signal })
+            : Promise.resolve(null),
+        ]);
+
+        if (usersRes.ok) {
+          const data = await usersRes.json();
           setSearchedUsers(data.users || []);
         } else {
           setSearchedUsers([]);
         }
+
+        if (crumbsRes && crumbsRes.ok) {
+          const data = await crumbsRes.json();
+          setSearchedCrumbs((data.crumbs || []).slice(0, 5));
+        } else {
+          setSearchedCrumbs([]);
+        }
       } catch (err) {
-        console.error('Failed to search users:', err);
-        setSearchedUsers([]);
+        if ((err as Error)?.name !== 'AbortError') {
+          console.error('Failed to search:', err);
+          setSearchedUsers([]);
+          setSearchedCrumbs([]);
+        }
       } finally {
-        setIsSearchingUsers(false);
+        if (!controller.signal.aborted) {
+          setIsSearching(false);
+        }
       }
     }, 220);
 
     return () => {
+      controller.abort();
       if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
     };
-  }, [searchQuery]);
+  }, [effectiveQuery, user]);
 
   const handleFollowToggle = async (e: React.MouseEvent, targetUser: SearchedUser) => {
     e.preventDefault();
@@ -178,8 +233,28 @@ export default function Header({
   };
 
   const handleSelectUser = (username: string) => {
-    setShowUserDropdown(false);
+    setShowDropdown(false);
     router.push(`/${username}`);
+  };
+
+  const handleSelectCategoryResult = (cat: string) => {
+    setShowDropdown(false);
+    updateQuery('');
+    if (pathname === '/' || hideCategories) {
+      onCategoryChange(cat as Category);
+    } else {
+      router.push(`/?category=${encodeURIComponent(cat)}`);
+    }
+  };
+
+  const handleSelectCrumbResult = (crumb: Crumb) => {
+    setShowDropdown(false);
+    const nextQuery = crumb.title || effectiveQuery;
+    if (pathname === '/') {
+      updateQuery(nextQuery);
+    } else {
+      router.push(`/?q=${encodeURIComponent(nextQuery)}`);
+    }
   };
 
   return (
@@ -225,25 +300,42 @@ export default function Header({
                 <Search className="w-3.5 h-3.5 text-muted absolute left-2.5 pointer-events-none" />
                 <input
                   type="text"
-                  value={searchQuery}
-                  onChange={(e) => onSearchChange?.(e.target.value)}
+                  value={effectiveQuery}
+                  onChange={(e) => updateQuery(e.target.value)}
                   onFocus={() => {
-                    if (searchQuery.trim()) setShowUserDropdown(true);
+                    if (effectiveQuery.trim()) setShowDropdown(true);
                   }}
                   onKeyDown={(e) => {
                     if (e.key === 'Escape') {
-                      setShowUserDropdown(false);
-                      if (!searchQuery) setShowSearch(false);
+                      setShowDropdown(false);
+                      if (!effectiveQuery) setShowSearch(false);
+                    } else if (e.key === 'Enter') {
+                      if (effectiveQuery.trim().startsWith('@') && searchedUsers.length > 0) {
+                        e.preventDefault();
+                        handleSelectUser(searchedUsers[0].username);
+                      } else if (pathname === '/') {
+                        setShowDropdown(false);
+                      } else if (
+                        searchedUsers.length > 0 &&
+                        matchedCategories.length === 0 &&
+                        searchedCrumbs.length === 0
+                      ) {
+                        e.preventDefault();
+                        handleSelectUser(searchedUsers[0].username);
+                      } else if (matchedCategories.length > 0 && searchedUsers.length === 0) {
+                        e.preventDefault();
+                        handleSelectCategoryResult(matchedCategories[0]);
+                      }
                     }
                   }}
-                  placeholder="search pieces, @username..."
+                  placeholder="search users, items, categories..."
                   autoFocus
-                  className="w-48 sm:w-72 md:w-80 pl-8 pr-7 py-1.5 text-xs bg-surface border border-border/80 rounded-full text-ink placeholder:text-muted/70 focus:outline-none focus:border-ink/50 transition-all shadow-soft"
+                  className="w-44 sm:w-72 md:w-80 pl-8 pr-7 py-1.5 text-xs bg-surface border border-border/80 rounded-full text-ink placeholder:text-muted/70 focus:outline-none focus:border-ink/50 transition-all shadow-soft"
                 />
                 <button
                   onClick={() => {
-                    onSearchChange?.('');
-                    setShowUserDropdown(false);
+                    updateQuery('');
+                    setShowDropdown(false);
                     setShowSearch(false);
                   }}
                   className="absolute right-2 p-0.5 text-muted hover:text-ink rounded-full cursor-pointer"
@@ -251,102 +343,165 @@ export default function Header({
                   <X className="w-3 h-3" />
                 </button>
 
-                {/* Profiles & Users Search Dropdown */}
-                {showUserDropdown && searchQuery.trim().length > 0 && (
-                  <div className="absolute top-full right-0 mt-2 w-72 sm:w-80 max-h-96 overflow-y-auto bg-surface/98 backdrop-blur-xl border border-border rounded-2xl shadow-modal z-50 p-1.5 animate-in fade-in zoom-in-95 duration-150">
-                    <div className="px-2.5 py-1.5 flex items-center justify-between border-b border-border/50 text-[10px] uppercase tracking-wider text-muted font-semibold">
-                      <span className="flex items-center gap-1.5">
-                        <Users className="w-3 h-3 text-ink-light" />
-                        profiles & creators
-                      </span>
-                      {isSearchingUsers && <Loader2 className="w-2.5 h-2.5 animate-spin text-muted" />}
+                {/* Unified Search Dropdown: Categories, Users, and Your Items */}
+                {showDropdown && effectiveQuery.trim().length > 0 && (
+                  <div className="absolute top-full right-0 mt-2 w-72 sm:w-80 max-h-[28rem] overflow-y-auto bg-surface/98 backdrop-blur-xl border border-border rounded-2xl shadow-modal z-50 p-1.5 animate-in fade-in zoom-in-95 duration-150">
+                    {/* Matching Categories / Boards */}
+                    {matchedCategories.length > 0 && (
+                      <div className="mb-1">
+                        <div className="px-2.5 py-1.5 flex items-center gap-1.5 border-b border-border/50 text-[10px] uppercase tracking-wider text-muted font-semibold">
+                          <Tag className="w-3 h-3 text-ink-light" />
+                          <span>boards &amp; categories</span>
+                        </div>
+                        <div className="p-1.5 flex flex-wrap gap-1.5">
+                          {matchedCategories.map((cat) => (
+                            <button
+                              key={cat}
+                              type="button"
+                              onClick={() => handleSelectCategoryResult(cat)}
+                              className="px-2.5 py-1 text-[11px] font-medium rounded-full bg-canvas border border-border text-ink hover:bg-ink hover:text-white transition-colors cursor-pointer"
+                            >
+                              {cat}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Matching Profiles & Creators */}
+                    <div>
+                      <div className="px-2.5 py-1.5 flex items-center justify-between border-b border-border/50 text-[10px] uppercase tracking-wider text-muted font-semibold">
+                        <span className="flex items-center gap-1.5">
+                          <Users className="w-3 h-3 text-ink-light" />
+                          profiles &amp; creators
+                        </span>
+                        {isSearching && <Loader2 className="w-2.5 h-2.5 animate-spin text-muted" />}
+                      </div>
+
+                      <div className="py-1 space-y-0.5">
+                        {searchedUsers.length > 0 ? (
+                          searchedUsers.map((u) => {
+                            const initials = (u.display_name || u.username).slice(0, 2).toUpperCase();
+                            const isFollowLoading = followLoadingMap[u.id];
+
+                            return (
+                              <div
+                                key={u.id}
+                                onClick={() => handleSelectUser(u.username)}
+                                className="group flex items-center justify-between p-2 rounded-xl hover:bg-surface-hover transition-colors cursor-pointer"
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0 flex-1 pr-2">
+                                  <div className="w-8 h-8 rounded-full overflow-hidden bg-ink/5 border border-border/60 flex items-center justify-center shrink-0">
+                                    {u.avatar_url ? (
+                                      // eslint-disable-next-line @next/next/no-img-element
+                                      <img
+                                        src={u.avatar_url}
+                                        alt={u.display_name}
+                                        className="w-full h-full object-cover"
+                                      />
+                                    ) : (
+                                      <span className="text-[10px] font-semibold text-ink-light">
+                                        {initials}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="min-w-0 flex-1 text-left">
+                                    <div className="flex items-center gap-1">
+                                      <span className="text-xs font-semibold text-ink truncate group-hover:underline">
+                                        {u.display_name}
+                                      </span>
+                                    </div>
+                                    <div className="text-[11px] text-muted truncate">
+                                      @{u.username} · {u.crumbs_count} crumbs · {u.followers_count} {u.followers_count === 1 ? 'follower' : 'followers'}
+                                    </div>
+                                  </div>
+                                </div>
+
+                                {/* Follow / Unfollow Button */}
+                                {u.is_self ? (
+                                  <span className="text-[10px] text-muted px-2 py-0.5 bg-surface rounded-full border border-border shrink-0">
+                                    you
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => handleFollowToggle(e, u)}
+                                    disabled={isFollowLoading}
+                                    className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-full transition-all cursor-pointer ${
+                                      u.is_following
+                                        ? 'bg-surface hover:bg-surface-hover text-ink border border-border shadow-none'
+                                        : 'bg-ink text-white hover:bg-ink-light shadow-soft'
+                                    }`}
+                                  >
+                                    {u.is_following ? (
+                                      <>
+                                        <UserCheck className="w-3 h-3 text-emerald-600" />
+                                        <span>following</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <UserPlus className="w-3 h-3" />
+                                        <span>follow</span>
+                                      </>
+                                    )}
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })
+                        ) : !isSearching ? (
+                          <div className="px-3 py-3 text-center text-xs text-muted">
+                            no profiles found for &ldquo;{effectiveQuery}&rdquo;
+                          </div>
+                        ) : (
+                          <div className="px-3 py-3 text-center text-xs text-muted flex items-center justify-center gap-2">
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-muted" />
+                            <span>searching...</span>
+                          </div>
+                        )}
+                      </div>
                     </div>
 
-                    <div className="py-1 space-y-0.5">
-                      {searchedUsers.length > 0 ? (
-                        searchedUsers.map((u) => {
-                          const initials = (u.display_name || u.username).slice(0, 2).toUpperCase();
-                          const isFollowLoading = followLoadingMap[u.id];
-
-                          return (
-                            <div
-                              key={u.id}
-                              onClick={() => handleSelectUser(u.username)}
-                              className="group flex items-center justify-between p-2 rounded-xl hover:bg-surface-hover transition-colors cursor-pointer"
+                    {/* Matching User Pieces (when signed in) */}
+                    {user && !effectiveQuery.trim().startsWith('@') && searchedCrumbs.length > 0 && (
+                      <div className="mt-1">
+                        <div className="px-2.5 py-1.5 flex items-center gap-1.5 border-t border-b border-border/50 text-[10px] uppercase tracking-wider text-muted font-semibold">
+                          <Sparkles className="w-3 h-3 text-ink-light" />
+                          <span>your items</span>
+                        </div>
+                        <div className="py-1 space-y-0.5">
+                          {searchedCrumbs.map((item) => (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => handleSelectCrumbResult(item)}
+                              className="w-full flex items-center gap-2.5 p-2 rounded-xl hover:bg-surface-hover transition-colors text-left cursor-pointer"
                             >
-                              <div className="flex items-center gap-2.5 min-w-0 flex-1 pr-2">
-                                <div className="w-8 h-8 rounded-full overflow-hidden bg-ink/5 border border-border/60 flex items-center justify-center shrink-0">
-                                  {u.avatar_url ? (
-                                    // eslint-disable-next-line @next/next/no-img-element
-                                    <img
-                                      src={u.avatar_url}
-                                      alt={u.display_name}
-                                      className="w-full h-full object-cover"
-                                    />
-                                  ) : (
-                                    <span className="text-[10px] font-semibold text-ink-light">
-                                      {initials}
-                                    </span>
-                                  )}
+                              <div className="w-8 h-8 rounded-lg overflow-hidden bg-canvas border border-border/60 shrink-0">
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img
+                                  src={item.image_url}
+                                  alt={item.title || 'crumb'}
+                                  className="w-full h-full object-cover"
+                                />
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <div className="text-xs font-medium text-ink truncate">
+                                  {item.title || item.item_type || 'untitled piece'}
                                 </div>
-                                <div className="min-w-0 flex-1 text-left">
-                                  <div className="flex items-center gap-1">
-                                    <span className="text-xs font-semibold text-ink truncate group-hover:underline">
-                                      {u.display_name}
-                                    </span>
-                                  </div>
-                                  <div className="text-[11px] text-muted truncate">
-                                    @{u.username} · {u.crumbs_count} crumbs · {u.followers_count} {u.followers_count === 1 ? 'follower' : 'followers'}
-                                  </div>
+                                <div className="text-[11px] text-muted truncate">
+                                  {item.category}
+                                  {item.brand ? ` · ${item.brand}` : ''}
                                 </div>
                               </div>
-
-                              {/* Follow / Unfollow Button */}
-                              {u.is_self ? (
-                                <span className="text-[10px] text-muted px-2 py-0.5 bg-surface rounded-full border border-border shrink-0">
-                                  you
-                                </span>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={(e) => handleFollowToggle(e, u)}
-                                  disabled={isFollowLoading}
-                                  className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-full transition-all cursor-pointer ${
-                                    u.is_following
-                                      ? 'bg-surface hover:bg-surface-hover text-ink border border-border shadow-none'
-                                      : 'bg-ink text-white hover:bg-ink-light shadow-soft'
-                                  }`}
-                                >
-                                  {u.is_following ? (
-                                    <>
-                                      <UserCheck className="w-3 h-3 text-emerald-600" />
-                                      <span>following</span>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <UserPlus className="w-3 h-3" />
-                                      <span>follow</span>
-                                    </>
-                                  )}
-                                </button>
-                              )}
-                            </div>
-                          );
-                        })
-                      ) : !isSearchingUsers ? (
-                        <div className="px-3 py-4 text-center text-xs text-muted">
-                          no profiles found for &ldquo;{searchQuery}&rdquo;
+                            </button>
+                          ))}
                         </div>
-                      ) : (
-                        <div className="px-3 py-4 text-center text-xs text-muted flex items-center justify-center gap-2">
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-muted" />
-                          <span>searching creators...</span>
-                        </div>
-                      )}
-                    </div>
+                      </div>
+                    )}
 
                     <div className="px-2.5 py-1.5 border-t border-border/50 text-[10px] text-muted text-center bg-surface/50 rounded-b-xl">
-                      press Enter or view board pieces below
+                      click a user, board, or item · press Enter to jump
                     </div>
                   </div>
                 )}
@@ -354,7 +509,7 @@ export default function Header({
             ) : (
               <button
                 onClick={() => setShowSearch(true)}
-                title="Search crumbs & users"
+                title="Search users, items & categories"
                 className="p-2 text-muted hover:text-ink hover:bg-surface rounded-full transition-colors cursor-pointer"
               >
                 <Search className="w-4 h-4" />
