@@ -183,7 +183,11 @@ export default function Header({
   };
 
   return (
-    <header className="sticky top-0 z-40 bg-canvas/90 backdrop-blur-md border-b border-border transition-all">
+    <header
+      className={`sticky top-0 z-40 bg-canvas/90 backdrop-blur-md transition-all ${
+        hideCategories ? '' : 'border-b border-border'
+      }`}
+    >
       <div className="max-w-screen-2xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex items-center gap-3 sm:gap-4 h-14">
           {/* Brand */}
