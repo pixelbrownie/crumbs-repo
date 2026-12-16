@@ -21,6 +21,7 @@ interface HeaderProps {
   onSelectCollection?: (col: Collection | null) => void;
   searchQuery?: string;
   onSearchChange?: (q: string) => void;
+  hideCategories?: boolean;
 }
 
 interface SearchedUser {
@@ -48,6 +49,7 @@ export default function Header({
   onSelectCollection,
   searchQuery = '',
   onSearchChange,
+  hideCategories = false,
 }: HeaderProps) {
   const router = useRouter();
   const [showSearch, setShowSearch] = useState(false);
@@ -194,19 +196,23 @@ export default function Header({
             </span>
           </Link>
 
-          {/* Divider */}
-          <div className="hidden sm:block w-px h-5 bg-border flex-none" />
-
-          {/* Category tabs */}
-          <div className="flex-1 min-w-0">
-            <CategoryTabs
-              active={activeCategory}
-              onChange={onCategoryChange}
-              customCategories={customCategories}
-              onAddCategory={onAddCategory}
-              onDeleteCategory={onDeleteCategory}
-            />
-          </div>
+          {/* Divider & Category tabs */}
+          {hideCategories ? (
+            <div className="flex-1 min-w-0" />
+          ) : (
+            <>
+              <div className="hidden sm:block w-px h-5 bg-border flex-none" />
+              <div className="flex-1 min-w-0">
+                <CategoryTabs
+                  active={activeCategory}
+                  onChange={onCategoryChange}
+                  customCategories={customCategories}
+                  onAddCategory={onAddCategory}
+                  onDeleteCategory={onDeleteCategory}
+                />
+              </div>
+            </>
+          )}
 
           {/* Search Toggle / Input */}
           <div ref={searchContainerRef} className="relative flex items-center gap-1.5 flex-none">
