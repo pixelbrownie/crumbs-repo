@@ -7,7 +7,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint",
+    "lint": "eslint .",
     "build:extension": "npx tsx scripts/build-extension.ts",
     "icons": "npx tsx scripts/generate-icons.ts"
   },
@@ -22,7 +22,7 @@
     "geist": "^1.7.2",
     "image-size": "^2.0.4",
     "lucide-react": "^1.56.0",
-    "next": "^16.4.0",
+    "next": "^16.5.3",
     "postcss": "^8.5.30",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
@@ -39,7 +39,7 @@
     "archiver": "^8.0.0",
     "esbuild": "^0.28.2",
     "eslint": "^9.29.0",
-    "eslint-config-next": "^16.4.0",
+    "eslint-config-next": "^16.5.3",
     "typescript": "^5.8.3"
   }
 }

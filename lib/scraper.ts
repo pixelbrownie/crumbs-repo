@@ -53,6 +53,138 @@ export function normalizeAppProductUrl(rawUrl: string): string {
   return target;
 }
 
+const CRAWLER_HEADERS: Record<string, string> = {
+  'User-Agent': 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)',
+  Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+  'Accept-Language': 'en-US,en;q=0.9',
+};
+
+const DESKTOP_HEADERS: Record<string, string> = {
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+  Accept:
+    'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+  'Accept-Language': 'en-US,en;q=0.9',
+  'Sec-Fetch-Dest': 'document',
+  'Sec-Fetch-Mode': 'navigate',
+  'Sec-Fetch-Site': 'none',
+  'Upgrade-Insecure-Requests': '1',
+};
+
+const MOBILE_HEADERS: Record<string, string> = {
+  'User-Agent':
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
+  Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+  'Accept-Language': 'en-US,en;q=0.9',
+};
+
+function cleanHtmlTitle(raw: string): string {
+  return raw
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&#x27;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function fetchWithRedirects(
+  startUrl: string,
+  headers: Record<string, string>
+): Promise<Response | null> {
+  let fetchUrl = startUrl;
+  let redirectCount = 0;
+
+  while (redirectCount < 4) {
+    redirectCount++;
+    const response = await fetch(fetchUrl, {
+      signal: AbortSignal.timeout(8000),
+      redirect: 'manual',
+      headers,
+    });
+
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      const location = response.headers.get('location');
+      if (location) {
+        if (location.startsWith('intent:')) {
+          const fallbackMatch = location.match(/browser_fallback_url=([^;]+)/);
+          if (fallbackMatch) {
+            fetchUrl = decodeURIComponent(fallbackMatch[1]);
+            continue;
+          }
+          break;
+        } else if (location.startsWith('http://') || location.startsWith('https://')) {
+          const nextUrl = normalizeAppProductUrl(location);
+          if (!isSafePublicUrl(nextUrl)) return null;
+          fetchUrl = nextUrl;
+          continue;
+        }
+      }
+    }
+
+    return response;
+  }
+
+  return null;
+}
+
+async function tryShopifyJsonFallback(url: string, sourceDomain: string): Promise<ScrapedProductData | null> {
+  try {
+    const u = new URL(url);
+    if (!u.pathname.includes('/products/')) return null;
+    const jsonUrl = `${u.origin}${u.pathname.replace(/\/+$/, '')}.json`;
+    if (!isSafePublicUrl(jsonUrl)) return null;
+
+    const res = await fetch(jsonUrl, {
+      headers: { Accept: 'application/json', 'User-Agent': DESKTOP_HEADERS['User-Agent'] },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      product?: { title?: string; vendor?: string; images?: Array<{ src?: string }> };
+    };
+    const imgs = (data?.product?.images || [])
+      .map((i) => i.src)
+      .filter((s): s is string => typeof s === 'string' && isSafePublicUrl(s));
+    if (imgs.length === 0) return null;
+
+    return {
+      title: data.product?.title ? cleanHtmlTitle(data.product.title) : null,
+      brand: data.product?.vendor ? cleanHtmlTitle(data.product.vendor) : null,
+      price: null,
+      sourceDomain,
+      imageCandidates: imgs,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function tryMicrolinkFallback(url: string, sourceDomain: string): Promise<ScrapedProductData | null> {
+  try {
+    const apiUrl = `https://api.microlink.io?url=${encodeURIComponent(url)}`;
+    const res = await fetch(apiUrl, { signal: AbortSignal.timeout(6000) });
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      status?: string;
+      data?: { title?: string; publisher?: string; image?: { url?: string } };
+    };
+    const imgUrl = json?.data?.image?.url;
+    if (!imgUrl || !isSafePublicUrl(imgUrl)) return null;
+    return {
+      title: json?.data?.title ? cleanHtmlTitle(json.data.title) : null,
+      brand: json?.data?.publisher ? cleanHtmlTitle(json.data.publisher) : null,
+      price: null,
+      sourceDomain,
+      imageCandidates: [imgUrl],
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function scrapeProductPage(
   url: string
 ): Promise<ScrapedProductData> {
@@ -83,74 +215,35 @@ export async function scrapeProductPage(
   }
 
   try {
-    let fetchUrl = normalizedUrl;
-    let res: Response | null = null;
-    let redirectCount = 0;
-
     const isSocialMedia =
       parsedUrl.hostname.includes('instagram.com') ||
       parsedUrl.hostname.includes('threads.net') ||
       parsedUrl.hostname.includes('tiktok.com');
 
-    const requestHeaders: Record<string, string> = isSocialMedia
-      ? {
-          'User-Agent':
-            'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)',
-          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-          'Accept-Language': 'en-US,en;q=0.9',
+    const headerProfiles = isSocialMedia
+      ? [CRAWLER_HEADERS, MOBILE_HEADERS]
+      : [DESKTOP_HEADERS, CRAWLER_HEADERS, MOBILE_HEADERS];
+
+    let res: Response | null = null;
+    for (const headers of headerProfiles) {
+      try {
+        const candidateRes = await fetchWithRedirects(normalizedUrl, headers);
+        if (candidateRes && candidateRes.ok) {
+          res = candidateRes;
+          break;
         }
-      : {
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-          Accept:
-            'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
-          'Accept-Language': 'en-US,en;q=0.9',
-          'Sec-Ch-Ua': '"Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99"',
-          'Sec-Ch-Ua-Mobile': '?0',
-          'Sec-Ch-Ua-Platform': '"Windows"',
-          'Sec-Fetch-Dest': 'document',
-          'Sec-Fetch-Mode': 'navigate',
-          'Sec-Fetch-Site': 'none',
-          'Sec-Fetch-User': '?1',
-          'Upgrade-Insecure-Requests': '1',
-        };
-
-    // Follow redirects safely without crashing on app scheme intents
-    while (redirectCount < 4) {
-      redirectCount++;
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 9000);
-
-      const response: Response = await fetch(fetchUrl, {
-        signal: controller.signal,
-        redirect: 'manual',
-        headers: requestHeaders,
-      });
-
-      clearTimeout(timeout);
-
-      if ([301, 302, 303, 307, 308].includes(response.status)) {
-        const location = response.headers.get('location');
-        if (location) {
-          if (location.startsWith('intent:')) {
-            const fallbackMatch = location.match(/browser_fallback_url=([^;]+)/);
-            if (fallbackMatch) {
-              fetchUrl = decodeURIComponent(fallbackMatch[1]);
-              continue;
-            }
-            break;
-          } else if (location.startsWith('http://') || location.startsWith('https://')) {
-            fetchUrl = normalizeAppProductUrl(location);
-            continue;
-          }
-        }
+      } catch {
+        // Try next header profile
       }
-
-      res = response;
-      break;
     }
 
     if (!res || !res.ok) {
+      const shopify = await tryShopifyJsonFallback(normalizedUrl, sourceDomain);
+      if (shopify) return shopify;
+
+      const microlink = await tryMicrolinkFallback(normalizedUrl, sourceDomain);
+      if (microlink) return microlink;
+
       return {
         title: null,
         brand: null,
@@ -380,7 +473,7 @@ export async function scrapeProductPage(
         title = firstLine || cleanCaption;
       }
     } else if (title) {
-      title = title
+      title = cleanHtmlTitle(title)
         .replace(/\s*([|•–—-])\s*(Myntra|Zara|Amazon|Flipkart|Ajio|ASOS|SSENSE|Nykaa|H&M|Uniqlo|Urbanic).*$/i, '')
         .trim();
     }
@@ -404,6 +497,29 @@ export async function scrapeProductPage(
         const lower = img.toLowerCase();
         return !DISALLOWED_IMAGE_SUBSTRINGS.some((sub) => lower.includes(sub));
       });
+
+    if (resolvedCandidates.length === 0) {
+      const shopify = await tryShopifyJsonFallback(normalizedUrl, sourceDomain);
+      if (shopify) {
+        return {
+          title: title || shopify.title,
+          brand: brand || shopify.brand,
+          price,
+          sourceDomain,
+          imageCandidates: shopify.imageCandidates,
+        };
+      }
+      const microlink = await tryMicrolinkFallback(normalizedUrl, sourceDomain);
+      if (microlink) {
+        return {
+          title: title || microlink.title,
+          brand: brand || microlink.brand,
+          price,
+          sourceDomain,
+          imageCandidates: microlink.imageCandidates,
+        };
+      }
+    }
 
     return {
       title,

@@ -1,13 +1,13 @@
 import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
 
-export async function middleware(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   let supabaseResponse = NextResponse.next({ request });
 
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
-  // If env vars are not set or are placeholders, do not crash middleware
+  // If env vars are not set or are placeholders, do not crash proxy
   if (!supabaseUrl || !supabaseKey || supabaseUrl.includes('placeholder') || supabaseUrl.includes('←')) {
     return supabaseResponse;
   }
@@ -50,14 +50,14 @@ export async function middleware(request: NextRequest) {
       }
     );
 
-    // Guard getUser with a short timeout so slow/unreachable Supabase Auth never causes a 25s Vercel middleware timeout
+    // Guard getUser with a short timeout so slow/unreachable Supabase Auth never causes a 25s Vercel timeout
     const authResult = await Promise.race([
       supabase.auth.getUser(),
       new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
     ]);
 
     if (!authResult) {
-      console.warn('[middleware] Supabase auth.getUser timed out; skipping redirect');
+      console.warn('[proxy] Supabase auth.getUser timed out; skipping redirect');
       return supabaseResponse;
     }
 
@@ -79,8 +79,7 @@ export async function middleware(request: NextRequest) {
       return NextResponse.redirect(url);
     }
   } catch (err) {
-    console.error('[middleware error]', err);
-    // Don't crash the entire site with 500 MIDDLEWARE_INVOCATION_FAILED
+    console.error('[proxy error]', err);
     return supabaseResponse;
   }
 

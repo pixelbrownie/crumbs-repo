@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabaseServer';
 import { getCrumbImageUrl } from '@/lib/crumbImages';
 import { AI_CATEGORIES } from '@/types/crumb';
 import { detectCategoryFromText } from '@/lib/ai';
+import { buildCrumbEmbeddingText, formatVectorLiteral, generateEmbedding } from '@/lib/ai/embeddings';
 import { matchesCrumbQuery } from '@/lib/search';
 import { enrichCrumb } from '@/lib/enrichment';
 
@@ -124,24 +125,99 @@ export async function GET(req: NextRequest) {
   }
 
   const filteredData = searchQuery
-    ? data.filter((crumb) => matchesCrumbQuery(crumb, searchQuery))
+    ? await (async () => {
+        const keywordMatches = data.filter((crumb) => matchesCrumbQuery(crumb, searchQuery));
+        const seenIds = new Set(keywordMatches.map((c) => c.id));
+
+        try {
+          const queryVec = await generateEmbedding(searchQuery, 'RETRIEVAL_QUERY');
+          if (queryVec) {
+            const { data: semanticRows } = await supabase.rpc('match_crumbs', {
+              p_user_id: user.id,
+              p_query_embedding: formatVectorLiteral(queryVec),
+              p_match_threshold: 0.38,
+              p_match_count: 30,
+            });
+            if (Array.isArray(semanticRows) && semanticRows.length > 0) {
+              const byId = new Map(data.map((c) => [c.id, c]));
+              for (const row of semanticRows as Array<{ id: string }>) {
+                if (!seenIds.has(row.id) && byId.has(row.id)) {
+                  keywordMatches.push(byId.get(row.id)!);
+                  seenIds.add(row.id);
+                }
+              }
+            }
+          }
+        } catch {
+          // Non-blocking fallback to keyword search
+        }
+
+        return keywordMatches;
+      })()
     : data;
+
+  // Durable self-healing & silent embedding backfill in background
+  after(async () => {
+    try {
+      const { data: retryRows } = await supabase
+        .from('crumbs')
+        .select('id, product_url, source_domain, original_image_url, image_url, title, enrichment_attempts')
+        .eq('user_id', user.id)
+        .eq('status', 'failed')
+        .lt('enrichment_attempts', 3)
+        .limit(2);
+
+      for (const r of retryRows || []) {
+        const cand = r.original_image_url || r.image_url;
+        await enrichCrumb(supabase, {
+          crumbId: r.id,
+          userId: user.id,
+          productUrl: r.product_url,
+          sourceDomain: r.source_domain || undefined,
+          imageCandidates: cand ? [cand] : [],
+          title: r.title,
+        });
+      }
+
+      const { data: unembedded } = await supabase
+        .from('crumbs')
+        .select('id, title, category, item_type, brand, colors, aesthetic, tags, source_domain')
+        .eq('user_id', user.id)
+        .is('embedding', null)
+        .limit(3);
+
+      for (const row of unembedded || []) {
+        const text = buildCrumbEmbeddingText(row);
+        const vec = await generateEmbedding(text, 'RETRIEVAL_DOCUMENT');
+        if (vec) {
+          await supabase
+            .from('crumbs')
+            .update({ embedding: formatVectorLiteral(vec) })
+            .eq('id', row.id);
+        }
+      }
+    } catch {
+      // Non-blocking background maintenance
+    }
+  });
 
   try {
     const crumbs = await Promise.all(
       filteredData.map(async (crumb) => {
-        let rawUrl = crumb.image_url;
+        const safeCrumb = { ...crumb } as typeof crumb & { embedding?: unknown };
+        delete safeCrumb.embedding;
+        let rawUrl = safeCrumb.image_url;
         if (!rawUrl || rawUrl.includes('crumbsbypixel.vercel.app/placeholder.svg')) {
-          rawUrl = crumb.original_image_url || '/placeholder.svg';
+          rawUrl = safeCrumb.original_image_url || '/placeholder.svg';
         }
         let resolvedUrl = rawUrl;
         try {
           resolvedUrl = await getCrumbImageUrl(supabase, rawUrl);
         } catch {
-          resolvedUrl = crumb.original_image_url || rawUrl;
+          resolvedUrl = safeCrumb.original_image_url || rawUrl;
         }
         return {
-          ...crumb,
+          ...safeCrumb,
           image_url: resolvedUrl,
         };
       })

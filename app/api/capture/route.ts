@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse, after } from 'next/server';
 import { z } from 'zod';
 import { createClient as createServerSupabase } from '@/lib/supabaseServer';
-import { createClient as createAdminClient } from '@supabase/supabase-js';
+import { createAdminClient } from '@/lib/supabaseAdmin';
 import { hashCaptureToken, getCorsHeaders } from '@/lib/security';
 import { scrapeProductPage } from '@/lib/scraper';
 import { enrichCrumb } from '@/lib/enrichment';
@@ -45,31 +45,41 @@ export async function POST(req: NextRequest) {
   const origin = req.headers.get('origin');
   const corsHeaders = getCorsHeaders(origin);
 
-  // 1. Authenticate via Bearer Token OR Supabase Session Cookie
+  // 1. Authenticate via Bearer Token (with Admin client or Token RPC) OR Supabase Session Cookie
   let userId: string | null = null;
+  let tokenHashForRpc: string | undefined;
   const authHeader = req.headers.get('authorization');
+  const adminClient = createAdminClient();
   let supabase = await createServerSupabase();
 
   if (authHeader?.startsWith('Bearer ')) {
     const rawToken = authHeader.slice(7).trim();
     const tokenHash = hashCaptureToken(rawToken);
 
-    // Look up capture token
-    const { data: tokenRecord } = await supabase
-      .from('capture_tokens')
-      .select('id, user_id, revoked_at')
-      .eq('token_hash', tokenHash)
-      .is('revoked_at', null)
-      .maybeSingle();
-
-    if (tokenRecord?.user_id) {
-      userId = tokenRecord.user_id;
-
-      // Update last_used_at
-      void supabase
+    if (adminClient) {
+      supabase = adminClient;
+      const { data: tokenRecord } = await supabase
         .from('capture_tokens')
-        .update({ last_used_at: new Date().toISOString() })
-        .eq('id', tokenRecord.id);
+        .select('id, user_id, revoked_at')
+        .eq('token_hash', tokenHash)
+        .is('revoked_at', null)
+        .maybeSingle();
+
+      if (tokenRecord?.user_id) {
+        userId = tokenRecord.user_id;
+        void supabase
+          .from('capture_tokens')
+          .update({ last_used_at: new Date().toISOString() })
+          .eq('id', tokenRecord.id);
+      }
+    } else {
+      const { data: resolvedUserId } = await supabase.rpc('resolve_capture_token', {
+        p_token_hash: tokenHash,
+      });
+      if (typeof resolvedUserId === 'string' && resolvedUserId) {
+        userId = resolvedUserId;
+        tokenHashForRpc = tokenHash;
+      }
     }
   }
 
@@ -121,19 +131,26 @@ export async function POST(req: NextRequest) {
     defer_enrichment = false,
   } = parsed.data;
 
-  // 4. Deduplicate: if this user already captured this product_url, return existing crumb
-  const { data: existingCrumb } = await supabase
-    .from('crumbs')
-    .select('*')
-    .eq('user_id', userId)
-    .eq('product_url', product_url)
-    .maybeSingle();
+  // 4. Deduplicate & Insert (supports token-verified RPC when no cookies/service-role key)
+  let newCrumb: any = null;
+  let insertErrorMsg: string | null = null;
 
-  if (existingCrumb) {
-    return NextResponse.json(
-      { crumb: existingCrumb, deduplicated: true },
-      { status: 200, headers: corsHeaders }
-    );
+  if (tokenHashForRpc) {
+    // Skip ahead to category calculation below before RPC insert
+  } else {
+    const { data: existingCrumb } = await supabase
+      .from('crumbs')
+      .select('*')
+      .eq('user_id', userId)
+      .eq('product_url', product_url)
+      .maybeSingle();
+
+    if (existingCrumb) {
+      return NextResponse.json(
+        { crumb: existingCrumb, deduplicated: true },
+        { status: 200, headers: corsHeaders }
+      );
+    }
   }
 
   // 5. Gather candidates & scrape if needed
@@ -186,25 +203,54 @@ export async function POST(req: NextRequest) {
     'misc';
 
   // 6. Insert row immediately with status 'pending'
-  const { data: newCrumb, error: insertError } = await supabase
-    .from('crumbs')
-    .insert({
-      user_id: userId,
-      image_url: initialImageUrl,
-      original_image_url: candidates[0] || null,
-      product_url,
-      category: initialCategory === 'curios' ? 'misc' : initialCategory,
-      title: finalTitle || null,
-      source_domain: sourceDomain,
-      status: 'pending',
-    })
-    .select()
-    .single();
+  if (tokenHashForRpc) {
+    const { data: rpcResult, error: rpcErr } = await supabase.rpc('capture_crumb_with_token', {
+      p_token_hash: tokenHashForRpc,
+      p_product_url: product_url,
+      p_image_url: initialImageUrl,
+      p_original_image_url: candidates[0] || null,
+      p_category: initialCategory === 'curios' ? 'misc' : initialCategory,
+      p_title: finalTitle || null,
+      p_source_domain: sourceDomain,
+    });
 
-  if (insertError || !newCrumb) {
-    console.error('[capture] Error inserting crumb:', insertError);
+    if (rpcErr || !rpcResult?.crumb) {
+      insertErrorMsg = rpcErr?.message || 'Failed to save crumb via token';
+    } else if (rpcResult.deduplicated) {
+      return NextResponse.json(
+        { crumb: rpcResult.crumb, deduplicated: true },
+        { status: 200, headers: corsHeaders }
+      );
+    } else {
+      newCrumb = rpcResult.crumb;
+    }
+  } else {
+    const { data: inserted, error: insertError } = await supabase
+      .from('crumbs')
+      .insert({
+        user_id: userId,
+        image_url: initialImageUrl,
+        original_image_url: candidates[0] || null,
+        product_url,
+        category: initialCategory === 'curios' ? 'misc' : initialCategory,
+        title: finalTitle || null,
+        source_domain: sourceDomain,
+        status: 'pending',
+      })
+      .select()
+      .single();
+
+    if (insertError || !inserted) {
+      insertErrorMsg = insertError?.message || 'Failed to save crumb';
+    } else {
+      newCrumb = inserted;
+    }
+  }
+
+  if (!newCrumb) {
+    console.error('[capture] Error inserting crumb:', insertErrorMsg);
     return NextResponse.json(
-      { error: insertError?.message || 'Failed to save crumb' },
+      { error: insertErrorMsg || 'Failed to save crumb' },
       { status: 500, headers: corsHeaders }
     );
   }
@@ -222,6 +268,7 @@ export async function POST(req: NextRequest) {
           imageCandidates: candidates,
           title: finalTitle,
           pageMeta: page_meta,
+          tokenHash: tokenHashForRpc,
         }),
         new Promise((resolve) => setTimeout(resolve, 4000)),
       ]);
@@ -233,13 +280,17 @@ export async function POST(req: NextRequest) {
   // Run scraping, image rehosting, and AI categorization silently in the background
   after(async () => {
     try {
-      const { data: check } = await supabase
-        .from('crumbs')
-        .select('status')
-        .eq('id', newCrumb.id)
-        .single();
+      let shouldEnrich = Boolean(tokenHashForRpc);
+      if (!shouldEnrich) {
+        const { data: check } = await supabase
+          .from('crumbs')
+          .select('status')
+          .eq('id', newCrumb.id)
+          .single();
+        shouldEnrich = check?.status === 'pending';
+      }
 
-      if (check?.status === 'pending') {
+      if (shouldEnrich) {
         let bgCandidates = [...candidates];
         let bgTitle = finalTitle;
         let bgDomain = sourceDomain;
@@ -250,7 +301,6 @@ export async function POST(req: NextRequest) {
             bgCandidates = scraped.imageCandidates;
             if (!bgTitle && scraped.title) {
               bgTitle = scraped.title;
-              await supabase.from('crumbs').update({ title: bgTitle }).eq('id', newCrumb.id);
             }
             if (scraped.sourceDomain) bgDomain = scraped.sourceDomain;
           } catch (scrapeErr) {
@@ -266,6 +316,7 @@ export async function POST(req: NextRequest) {
           imageCandidates: bgCandidates,
           title: bgTitle,
           pageMeta: page_meta,
+          tokenHash: tokenHashForRpc,
         });
       }
     } catch (err) {

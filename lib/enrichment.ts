@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import crypto from 'node:crypto';
 import { analyzeProduct } from './ai';
+import { buildCrumbEmbeddingText, generateEmbedding, formatVectorLiteral } from './ai/embeddings';
 import { downloadImageWithReferer, inspectImage, createFallbackPlaceholderTile } from './imageProcessor';
 import type { Category, CollectionKind } from '@/types/crumb';
 
@@ -12,6 +13,7 @@ interface EnrichmentParams {
   imageCandidates: string[];
   title?: string | null;
   pageMeta?: Record<string, unknown>;
+  tokenHash?: string;
 }
 
 /**
@@ -94,6 +96,7 @@ export async function enrichCrumb(
     imageCandidates,
     title,
     pageMeta,
+    tokenHash,
   } = params;
 
   try {
@@ -197,6 +200,7 @@ export async function enrichCrumb(
     }
 
     let analysis;
+    let aiErrorMsg: string | null = null;
     try {
       analysis = await analyzeProduct({
         imageBytes: downloaded.buffer,
@@ -207,54 +211,127 @@ export async function enrichCrumb(
         customCategories: userCustomCategories,
       });
     } catch (aiErr) {
+      aiErrorMsg = aiErr instanceof Error ? aiErr.message : String(aiErr);
       console.error('[lib/enrichment] AI analysis error:', aiErr);
     }
 
-    // 4. Update the crumb row
-    const isSuccess = !!analysis;
+    // 4. Generate semantic embedding for pgvector search
+    const resolvedCategory = analysis
+      ? ((analysis.category === 'curios' ? 'misc' : analysis.category) as Category)
+      : undefined;
     const mergedTags = analysis
       ? Array.from(new Set([...(analysis.tags || []), ...(analysis.materials || [])])).slice(0, 12)
       : undefined;
 
-    const updateData = {
-      image_url: finalStorageUrl,
-      original_image_url: chosenSourceUrl,
-      width,
-      height,
-      blur_data_url: blurDataUrl,
+    const embeddingText = buildCrumbEmbeddingText({
+      title,
+      category: resolvedCategory,
+      item_type: analysis?.item_type,
+      brand: analysis?.brand,
+      colors: analysis?.colors,
+      aesthetic: analysis?.aesthetic,
+      tags: mergedTags,
       source_domain: sourceDomain,
-      status: isSuccess ? 'ready' : 'failed',
-      ...(analysis
-        ? {
-            category: (analysis.category === 'curios' ? 'misc' : analysis.category) as Category,
-            item_type: analysis.item_type,
-            brand: analysis.brand,
-            colors: analysis.colors,
-            aesthetic: analysis.aesthetic,
-            tags: mergedTags,
-          }
-        : {}),
-    };
+    });
+    const embeddingVec = await generateEmbedding(embeddingText, 'RETRIEVAL_DOCUMENT');
+    const vectorLiteral = embeddingVec ? formatVectorLiteral(embeddingVec) : null;
 
-    const { error: updateError } = await supabase
-      .from('crumbs')
-      .update(updateData)
-      .eq('id', crumbId);
+    // 5. Persist enriched crumb row (via token-verified RPC when running without cookies/service-role)
+    const isSuccess = !!analysis;
+    const finalStatus = isSuccess ? 'ready' : 'failed';
 
-    if (updateError) {
-      console.error('[lib/enrichment] Failed to update crumb row:', updateError.message);
+    if (tokenHash) {
+      const { error: rpcError } = await supabase.rpc('update_crumb_enrichment_with_token', {
+        p_token_hash: tokenHash,
+        p_crumb_id: crumbId,
+        p_image_url: finalStorageUrl,
+        p_original_image_url: chosenSourceUrl,
+        p_width: width,
+        p_height: height,
+        p_blur_data_url: blurDataUrl,
+        p_source_domain: sourceDomain,
+        p_status: finalStatus,
+        p_category: resolvedCategory ?? null,
+        p_item_type: analysis?.item_type ?? null,
+        p_brand: analysis?.brand ?? null,
+        p_colors: analysis?.colors ?? null,
+        p_aesthetic: analysis?.aesthetic ?? null,
+        p_tags: mergedTags ?? null,
+        p_embedding: vectorLiteral,
+        p_enrichment_error: aiErrorMsg,
+      });
+
+      if (rpcError) {
+        console.error('[lib/enrichment] Token RPC update error:', rpcError.message);
+      }
+    } else {
+      const { data: existingAttempts } = await supabase
+        .from('crumbs')
+        .select('enrichment_attempts')
+        .eq('id', crumbId)
+        .maybeSingle();
+
+      const nextAttempts = (existingAttempts?.enrichment_attempts || 0) + 1;
+
+      const updateData: Record<string, unknown> = {
+        image_url: finalStorageUrl,
+        original_image_url: chosenSourceUrl,
+        width,
+        height,
+        blur_data_url: blurDataUrl,
+        source_domain: sourceDomain,
+        status: finalStatus,
+        enrichment_attempts: nextAttempts,
+        enrichment_error: aiErrorMsg,
+        last_enriched_at: new Date().toISOString(),
+        ...(vectorLiteral ? { embedding: vectorLiteral } : {}),
+        ...(analysis
+          ? {
+              category: resolvedCategory,
+              item_type: analysis.item_type,
+              brand: analysis.brand,
+              colors: analysis.colors,
+              aesthetic: analysis.aesthetic,
+              tags: mergedTags,
+            }
+          : {}),
+      };
+
+      const { error: updateError } = await supabase
+        .from('crumbs')
+        .update(updateData)
+        .eq('id', crumbId);
+
+      if (updateError) {
+        console.error('[lib/enrichment] Failed to update crumb row:', updateError.message);
+      }
     }
 
-    // 5. Link to user-created custom board only if AI explicitly placed it there
-    // (Avoid spawning dozens of auto-created brand/color/aesthetic collections per item.)
+    // 6. Link to user-created custom board only if AI explicitly placed it there
     if (analysis && userCustomCategories.includes(analysis.category.toLowerCase().trim())) {
       await linkToCollection(supabase, userId, crumbId, analysis.category, 'custom');
     }
   } catch (fatalErr) {
+    const errText = fatalErr instanceof Error ? fatalErr.message : String(fatalErr);
     console.error('[lib/enrichment] Fatal enrichment error:', fatalErr);
-    await supabase
-      .from('crumbs')
-      .update({ status: 'failed' })
-      .eq('id', crumbId);
+    if (tokenHash) {
+      await supabase.rpc('update_crumb_enrichment_with_token', {
+        p_token_hash: tokenHash,
+        p_crumb_id: crumbId,
+        p_image_url: null,
+        p_original_image_url: null,
+        p_width: null,
+        p_height: null,
+        p_blur_data_url: null,
+        p_source_domain: null,
+        p_status: 'failed',
+        p_enrichment_error: errText,
+      });
+    } else {
+      await supabase
+        .from('crumbs')
+        .update({ status: 'failed', enrichment_error: errText, last_enriched_at: new Date().toISOString() })
+        .eq('id', crumbId);
+    }
   }
 }
