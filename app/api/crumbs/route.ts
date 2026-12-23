@@ -4,7 +4,8 @@ import { getCrumbImageUrl } from '@/lib/crumbImages';
 import { AI_CATEGORIES } from '@/types/crumb';
 import { detectCategoryFromText } from '@/lib/ai';
 import { buildCrumbEmbeddingText, formatVectorLiteral, generateEmbedding } from '@/lib/ai/embeddings';
-import { matchesCrumbQuery } from '@/lib/search';
+import { parseSearchQueryToFilters } from '@/lib/ai/searchFilters';
+import { matchesCrumbQuery, matchesStructuredFilters, type SearchFilters } from '@/lib/search';
 import { enrichCrumb } from '@/lib/enrichment';
 
 function isHttpUrl(value: unknown): value is string {
@@ -107,28 +108,65 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
-  // Compute category counts across all of the user's crumbs so tabs reflect their saved tastes
+  // Compute category counts and saved collection vocabularies (brands, categories, product types)
   const categoryCounts: Record<string, number> = {};
+  const savedBrandsSet = new Set<string>();
+  const savedCategoriesSet = new Set<string>();
+  const savedProductTypesSet = new Set<string>();
+
   try {
-    const { data: allCats } = await supabase
+    const { data: allMeta } = await supabase
       .from('crumbs')
-      .select('category')
+      .select('category, brand, item_type')
       .eq('user_id', user.id);
 
-    for (const row of allCats || []) {
+    for (const row of allMeta || []) {
       const raw = (row.category || 'misc').toLowerCase().trim();
       const norm = raw === 'curios' ? 'misc' : raw;
       categoryCounts[norm] = (categoryCounts[norm] || 0) + 1;
+      savedCategoriesSet.add(norm);
+      if (row.brand && typeof row.brand === 'string' && row.brand.trim()) {
+        savedBrandsSet.add(row.brand.trim());
+      }
+      if (row.item_type && typeof row.item_type === 'string' && row.item_type.trim()) {
+        savedProductTypesSet.add(row.item_type.trim());
+      }
     }
   } catch {
     // Non-blocking
   }
 
+  let appliedFilters: SearchFilters | null = null;
   const filteredData = searchQuery
     ? await (async () => {
-        const keywordMatches = data.filter((crumb) => matchesCrumbQuery(crumb, searchQuery));
-        const seenIds = new Set(keywordMatches.map((c) => c.id));
+        // Parse natural-language search query into structured filters using saved collection vocabulary
+        let structuredMatches = data;
+        if (searchQuery.length >= 2) {
+          appliedFilters = await parseSearchQueryToFilters({
+            query: searchQuery,
+            brands: Array.from(savedBrandsSet),
+            categories: Array.from(savedCategoriesSet),
+            productTypes: Array.from(savedProductTypesSet),
+          });
 
+          const hasStructuredFilters =
+            appliedFilters.brands.length > 0 ||
+            appliedFilters.categories.length > 0 ||
+            appliedFilters.product_types.length > 0 ||
+            appliedFilters.keywords.length > 0 ||
+            appliedFilters.min_price !== null ||
+            appliedFilters.max_price !== null;
+
+          structuredMatches = hasStructuredFilters
+            ? data.filter((crumb) => matchesStructuredFilters(crumb, appliedFilters!))
+            : data.filter((crumb) => matchesCrumbQuery(crumb, searchQuery));
+        } else {
+          structuredMatches = data.filter((crumb) => matchesCrumbQuery(crumb, searchQuery));
+        }
+
+        const seenIds = new Set(structuredMatches.map((c) => c.id));
+
+        // Merge pgvector semantic matches that also satisfy any non-keyword constraints (brand/category/type/price)
         try {
           const queryVec = await generateEmbedding(searchQuery, 'RETRIEVAL_QUERY');
           if (queryVec) {
@@ -140,19 +178,27 @@ export async function GET(req: NextRequest) {
             });
             if (Array.isArray(semanticRows) && semanticRows.length > 0) {
               const byId = new Map(data.map((c) => [c.id, c]));
+              const constraintOnlyFilters: SearchFilters | null = appliedFilters
+                ? { ...appliedFilters, keywords: [] }
+                : null;
               for (const row of semanticRows as Array<{ id: string }>) {
-                if (!seenIds.has(row.id) && byId.has(row.id)) {
-                  keywordMatches.push(byId.get(row.id)!);
+                const candidate = byId.get(row.id);
+                if (
+                  candidate &&
+                  !seenIds.has(row.id) &&
+                  (!constraintOnlyFilters || matchesStructuredFilters(candidate, constraintOnlyFilters))
+                ) {
+                  structuredMatches.push(candidate);
                   seenIds.add(row.id);
                 }
               }
             }
           }
         } catch {
-          // Non-blocking fallback to keyword search
+          // Non-blocking fallback to structured/keyword search
         }
 
-        return keywordMatches;
+        return structuredMatches;
       })()
     : data;
 
@@ -222,7 +268,7 @@ export async function GET(req: NextRequest) {
         };
       })
     );
-    return NextResponse.json({ crumbs, categoryCounts });
+    return NextResponse.json({ crumbs, categoryCounts, appliedFilters });
   } catch (error) {
     console.error('[crumbs] Unable to prepare board images:', error);
     return NextResponse.json({ error: 'Unable to load board images' }, { status: 500 });

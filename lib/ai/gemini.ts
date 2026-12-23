@@ -56,6 +56,7 @@ CLASSIFICATION RULES:
   * "misc": books, magazines, paper notebooks/stationery, art prints, skincare/beauty/fragrance/personal care, fabric swatches, collectibles, gifts, and anything that does not clearly fit the 4 categories above.${customRules}
 
 - brand: Extract ONLY if visually branded or explicitly specified in metadata/title; otherwise set to null.
+- price: Extract numeric price ONLY if explicitly stated in title/metadata (strip currency symbols like $, ₹, Rs.); otherwise null.
 - colors: 1 to 3 dominant, plain lowercase color names (e.g. ["sand", "charcoal"], ["olive"]).
 - materials: Materials visible or stated (e.g. ["wool", "linen", "terracotta", "leather", "aluminum"]).
 - aesthetic: 1 to 3 distinct aesthetic vibes (e.g. ["minimalist", "brutalist", "vintage", "y2k", "cottagecore", "scandinavian"]).
@@ -72,6 +73,7 @@ Respond with valid JSON conforming to this schema:
   "item_type": "string",
   "category": ${allowedCategoriesList.map((c) => `"${c}"`).join(' | ')},
   "brand": "string" | null,
+  "price": number | null,
   "colors": ["string"],
   "materials": ["string"],
   "aesthetic": ["string"],

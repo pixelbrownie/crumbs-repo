@@ -36,6 +36,7 @@ export interface Crumb {
   tags?: string[];
   item_type?: string | null;
   brand?: string | null;
+  price?: number | null;
   colors?: string[];
   aesthetic?: string[];
   source_domain?: string | null;

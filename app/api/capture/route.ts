@@ -160,6 +160,7 @@ export async function POST(req: NextRequest) {
   }
 
   let finalTitle = page_title;
+  let scrapedMeta: Record<string, unknown> = { ...(page_meta || {}) };
   let sourceDomain = '';
   try {
     sourceDomain = new URL(product_url).hostname.replace(/^www\./, '');
@@ -174,6 +175,8 @@ export async function POST(req: NextRequest) {
     candidates = scraped.imageCandidates;
     if (!finalTitle && scraped.title) finalTitle = scraped.title;
     if (scraped.sourceDomain) sourceDomain = scraped.sourceDomain;
+    if (scraped.brand && !scrapedMeta.brand) scrapedMeta.brand = scraped.brand;
+    if (scraped.price && !scrapedMeta.price) scrapedMeta.price = scraped.price;
   }
 
   // Immediate placeholder URL until rehosted
@@ -267,7 +270,7 @@ export async function POST(req: NextRequest) {
           sourceDomain,
           imageCandidates: candidates,
           title: finalTitle,
-          pageMeta: page_meta,
+          pageMeta: scrapedMeta,
           tokenHash: tokenHashForRpc,
         }),
         new Promise((resolve) => setTimeout(resolve, 4000)),
@@ -294,6 +297,7 @@ export async function POST(req: NextRequest) {
         let bgCandidates = [...candidates];
         let bgTitle = finalTitle;
         let bgDomain = sourceDomain;
+        const bgMeta: Record<string, unknown> = { ...scrapedMeta };
 
         if (bgCandidates.length === 0) {
           try {
@@ -303,6 +307,8 @@ export async function POST(req: NextRequest) {
               bgTitle = scraped.title;
             }
             if (scraped.sourceDomain) bgDomain = scraped.sourceDomain;
+            if (scraped.brand && !bgMeta.brand) bgMeta.brand = scraped.brand;
+            if (scraped.price && !bgMeta.price) bgMeta.price = scraped.price;
           } catch (scrapeErr) {
             console.warn('[capture] Background scrape error:', scrapeErr);
           }
@@ -315,7 +321,7 @@ export async function POST(req: NextRequest) {
           sourceDomain: bgDomain,
           imageCandidates: bgCandidates,
           title: bgTitle,
-          pageMeta: page_meta,
+          pageMeta: bgMeta,
           tokenHash: tokenHashForRpc,
         });
       }

@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import crypto from 'node:crypto';
 import { analyzeProduct } from './ai';
 import { buildCrumbEmbeddingText, generateEmbedding, formatVectorLiteral } from './ai/embeddings';
+import { parseNumericPrice } from './search';
 import { downloadImageWithReferer, inspectImage, createFallbackPlaceholderTile } from './imageProcessor';
 import type { Category, CollectionKind } from '@/types/crumb';
 
@@ -239,6 +240,10 @@ export async function enrichCrumb(
     // 5. Persist enriched crumb row (via token-verified RPC when running without cookies/service-role)
     const isSuccess = !!analysis;
     const finalStatus = isSuccess ? 'ready' : 'failed';
+    const resolvedPrice =
+      (typeof analysis?.price === 'number' && Number.isFinite(analysis.price) ? analysis.price : null) ??
+      parseNumericPrice(pageMeta?.price) ??
+      parseNumericPrice(title);
 
     if (tokenHash) {
       const { error: rpcError } = await supabase.rpc('update_crumb_enrichment_with_token', {
@@ -259,6 +264,7 @@ export async function enrichCrumb(
         p_tags: mergedTags ?? null,
         p_embedding: vectorLiteral,
         p_enrichment_error: aiErrorMsg,
+        p_price: resolvedPrice,
       });
 
       if (rpcError) {
@@ -284,6 +290,7 @@ export async function enrichCrumb(
         enrichment_attempts: nextAttempts,
         enrichment_error: aiErrorMsg,
         last_enriched_at: new Date().toISOString(),
+        ...(resolvedPrice !== null ? { price: resolvedPrice } : {}),
         ...(vectorLiteral ? { embedding: vectorLiteral } : {}),
         ...(analysis
           ? {
