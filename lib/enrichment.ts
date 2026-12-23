@@ -179,13 +179,14 @@ export async function enrichCrumb(
       }
     }
 
-    // 3. AI Vision Analysis (query user custom boards to prioritize them)
+    // 3. AI Vision Analysis (query only user-created custom boards to prioritize them)
     let userCustomCategories: string[] = [];
     try {
       const { data: userCols } = await supabase
         .from('collections')
         .select('name')
-        .eq('user_id', userId);
+        .eq('user_id', userId)
+        .eq('kind', 'custom');
       if (userCols && userCols.length > 0) {
         userCustomCategories = userCols
           .map((c: { name: string }) => c.name?.toLowerCase().trim())
@@ -244,25 +245,10 @@ export async function enrichCrumb(
       console.error('[lib/enrichment] Failed to update crumb row:', updateError.message);
     }
 
-    // 5. Smart auto-grouping into collections (Phase 6)
-    if (analysis) {
-      // Category collection
-      await linkToCollection(supabase, userId, crumbId, analysis.category, 'category');
-
-      // Aesthetic collections (one per tag)
-      for (const aes of analysis.aesthetic || []) {
-        await linkToCollection(supabase, userId, crumbId, aes, 'aesthetic');
-      }
-
-      // Dominant color collection
-      if (analysis.colors && analysis.colors.length > 0) {
-        await linkToCollection(supabase, userId, crumbId, analysis.colors[0], 'color');
-      }
-
-      // Brand collection
-      if (analysis.brand) {
-        await linkToCollection(supabase, userId, crumbId, analysis.brand, 'brand');
-      }
+    // 5. Link to user-created custom board only if AI explicitly placed it there
+    // (Avoid spawning dozens of auto-created brand/color/aesthetic collections per item.)
+    if (analysis && userCustomCategories.includes(analysis.category.toLowerCase().trim())) {
+      await linkToCollection(supabase, userId, crumbId, analysis.category, 'custom');
     }
   } catch (fatalErr) {
     console.error('[lib/enrichment] Fatal enrichment error:', fatalErr);

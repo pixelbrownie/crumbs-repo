@@ -106,6 +106,23 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
+  // Compute category counts across all of the user's crumbs so tabs reflect their saved tastes
+  const categoryCounts: Record<string, number> = {};
+  try {
+    const { data: allCats } = await supabase
+      .from('crumbs')
+      .select('category')
+      .eq('user_id', user.id);
+
+    for (const row of allCats || []) {
+      const raw = (row.category || 'misc').toLowerCase().trim();
+      const norm = raw === 'curios' ? 'misc' : raw;
+      categoryCounts[norm] = (categoryCounts[norm] || 0) + 1;
+    }
+  } catch {
+    // Non-blocking
+  }
+
   const filteredData = searchQuery
     ? data.filter((crumb) => matchesCrumbQuery(crumb, searchQuery))
     : data;
@@ -129,7 +146,7 @@ export async function GET(req: NextRequest) {
         };
       })
     );
-    return NextResponse.json({ crumbs });
+    return NextResponse.json({ crumbs, categoryCounts });
   } catch (error) {
     console.error('[crumbs] Unable to prepare board images:', error);
     return NextResponse.json({ error: 'Unable to load board images' }, { status: 500 });

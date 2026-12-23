@@ -8,6 +8,7 @@ import { Plus, Check, X } from 'lucide-react';
 interface CategoryTabsProps {
   active: Category;
   onChange: (category: Category) => void;
+  visibleCategories?: Category[];
   customCategories?: string[];
   onAddCategory?: (name: string) => Promise<void> | void;
   onDeleteCategory?: (name: string) => Promise<void> | void;
@@ -26,6 +27,7 @@ const LABELS: Record<string, string> = {
 export default function CategoryTabs({
   active,
   onChange,
+  visibleCategories,
   customCategories = [],
   onAddCategory,
   onDeleteCategory,
@@ -70,10 +72,31 @@ export default function CategoryTabs({
     }
   };
 
-  // Filter out any custom categories that duplicate default ones
-  const filteredCustom = customCategories.filter(
-    (c) => c && !CATEGORIES.includes(c as any) && c !== 'curios'
+  // User-created custom boards (excluding 'all' and 'curios')
+  const filteredCustom = Array.from(
+    new Set(
+      customCategories
+        .map((c) => c.toLowerCase().trim())
+        .filter((c) => c && c !== 'all' && c !== 'curios')
+    )
   );
+  const customSet = new Set(filteredCustom);
+
+  // Dynamically show 'all' plus only the standard categories the user actually has items in
+  // (or fall back to CATEGORIES if visibleCategories isn't provided).
+  const baseCategories = visibleCategories
+    ? visibleCategories.filter((c) => c !== 'all' && c !== 'curios' && !customSet.has(c.toLowerCase().trim()))
+    : CATEGORIES.filter((c) => c !== 'all');
+
+  const standardTabs: Category[] = ['all', ...baseCategories];
+  if (
+    active &&
+    active !== 'all' &&
+    !standardTabs.includes(active) &&
+    !customSet.has(String(active).toLowerCase().trim())
+  ) {
+    standardTabs.push(active);
+  }
 
   return (
     <LayoutGroup>
@@ -81,8 +104,8 @@ export default function CategoryTabs({
         className="flex items-center gap-1 overflow-x-auto scrollbar-hide py-1"
         aria-label="Category and board filter"
       >
-        {/* Standard categories */}
-        {CATEGORIES.map((cat) => {
+        {/* Dynamic standard categories ('all' + populated categories) */}
+        {standardTabs.map((cat) => {
           const isActive = active === cat;
           return (
             <button

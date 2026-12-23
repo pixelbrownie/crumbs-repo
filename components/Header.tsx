@@ -13,6 +13,7 @@ interface HeaderProps {
   user: User | null;
   activeCategory: Category;
   onCategoryChange: (cat: Category) => void;
+  visibleCategories?: Category[];
   customCategories?: string[];
   onAddCategory?: (name: string) => Promise<void> | void;
   onDeleteCategory?: (name: string) => Promise<void> | void;
@@ -41,6 +42,7 @@ export default function Header({
   user,
   activeCategory,
   onCategoryChange,
+  visibleCategories,
   customCategories = [],
   onAddCategory,
   onDeleteCategory,
@@ -79,20 +81,24 @@ export default function Header({
     if (searchQuery) setShowSearch(true);
   }, [searchQuery]);
 
-  // Match standard and custom categories/boards locally
+  // Match visible standard categories and user custom boards locally
   const matchedCategories = useMemo(() => {
     const raw = effectiveQuery.trim();
     if (!raw || raw.startsWith('@')) return [];
     const q = raw.toLowerCase();
+    const baseCats = (visibleCategories ?? DEFAULT_CATEGORIES).filter((c) => c !== 'all');
     const allCats = Array.from(
       new Set([
-        ...DEFAULT_CATEGORIES.filter((c) => c !== 'all'),
+        ...baseCats,
         ...customCategories.map((c) => c.toLowerCase().trim()).filter(Boolean),
-        ...collections.map((c) => c.name.toLowerCase().trim()).filter(Boolean),
+        ...collections
+          .filter((c) => c.kind === 'custom')
+          .map((c) => c.name.toLowerCase().trim())
+          .filter(Boolean),
       ])
     );
     return allCats.filter((cat) => cat.includes(q)).slice(0, 5);
-  }, [effectiveQuery, customCategories, collections]);
+  }, [effectiveQuery, visibleCategories, customCategories, collections]);
 
   // Close dropdown when clicking outside
   useEffect(() => {
@@ -285,6 +291,7 @@ export default function Header({
                 <CategoryTabs
                   active={activeCategory}
                   onChange={onCategoryChange}
+                  visibleCategories={visibleCategories}
                   customCategories={customCategories}
                   onAddCategory={onAddCategory}
                   onDeleteCategory={onDeleteCategory}

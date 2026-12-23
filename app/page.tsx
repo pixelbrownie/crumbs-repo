@@ -16,6 +16,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 export default function DashboardPage() {
   const [user, setUser] = useState<User | null>(null);
   const [crumbs, setCrumbs] = useState<Crumb[]>([]);
+  const [categoryCounts, setCategoryCounts] = useState<Record<string, number>>({});
   const [collections, setCollections] = useState<Collection[]>([]);
   const [activeCategory, setActiveCategory] = useState<Category>('all');
   const [activeCollection, setActiveCollection] = useState<Collection | null>(null);
@@ -104,8 +105,11 @@ export default function DashboardPage() {
         const url = `/api/crumbs${params.toString() ? `?${params.toString()}` : ''}`;
         const res = await fetch(url);
         if (!res.ok) throw new Error('Failed to fetch crumbs');
-        const { crumbs: data } = await res.json();
+        const { crumbs: data, categoryCounts: counts } = await res.json();
         setCrumbs(data ?? []);
+        if (counts && typeof counts === 'object') {
+          setCategoryCounts(counts);
+        }
       } catch (err) {
         console.error(err);
       } finally {
@@ -208,12 +212,15 @@ export default function DashboardPage() {
 
   const handleAdd = (crumb: Crumb) => {
     setCrumbs((prev) => [crumb, ...prev]);
+    const cat = (crumb.category === 'curios' ? 'misc' : crumb.category || 'misc').toLowerCase().trim();
+    setCategoryCounts((prev) => ({ ...prev, [cat]: (prev[cat] || 0) + 1 }));
     fetchCollections();
     addToast('success', 'piece added');
   };
 
   const handleDelete = (id: string) => {
     setCrumbs((prev) => prev.filter((c) => c.id !== id));
+    fetchCrumbs(activeCategory, activeCollection, searchQuery, false);
     fetchCollections();
   };
 
@@ -221,6 +228,7 @@ export default function DashboardPage() {
     setCrumbs((prev) =>
       prev.map((c) => (c.id === updatedCrumb.id ? updatedCrumb : c))
     );
+    fetchCrumbs(activeCategory, activeCollection, searchQuery, false);
     fetchCollections();
     addToast('success', 'piece re-sorted', `${updatedCrumb.category}${updatedCrumb.brand ? ` · ${updatedCrumb.brand}` : ''}`);
   };
@@ -231,6 +239,20 @@ export default function DashboardPage() {
       .map((c) => c.name.toLowerCase().trim())
       .filter(Boolean);
   }, [collections]);
+
+  // Dynamically show only categories that actually have items, ordered by user taste (count desc, misc last)
+  const visibleCategories = useMemo(() => {
+    const customSet = new Set(customCategories);
+    const entries = Object.entries(categoryCounts).filter(
+      ([cat, count]) => count > 0 && cat !== 'all' && cat !== 'curios' && !customSet.has(cat)
+    );
+    entries.sort(([a, countA], [b, countB]) => {
+      if (a === 'misc' && b !== 'misc') return 1;
+      if (b === 'misc' && a !== 'misc') return -1;
+      return countB - countA;
+    });
+    return entries.map(([cat]) => cat as Category);
+  }, [categoryCounts, customCategories]);
 
   const handleAddBoard = async (name: string) => {
     try {
@@ -354,6 +376,7 @@ export default function DashboardPage() {
         user={user}
         activeCategory={activeCategory}
         onCategoryChange={handleCategoryChange}
+        visibleCategories={visibleCategories}
         customCategories={customCategories}
         onAddCategory={handleAddBoard}
         onDeleteCategory={handleDeleteBoard}

@@ -30,13 +30,22 @@ export function detectCategoryFromText(
     }
   }
 
-  // Clothes: tops, bottoms, outerwear, dresses, knitwear, activewear, intimates
+  // Clothes: tops, bottoms, outerwear, dresses, knitwear, activewear, ethnic wear, intimates
   if (
-    /\b(dress|dresses|gown|gowns|skirt|skirts|jacket|jackets|coat|coats|overcoat|trench|blazer|blazers|puffer|bomber|parka|fleece|windbreaker|shirt|shirts|t-shirt|tshirts|t-shirts|tee|tees|top|tops|tank|tanks|blouse|blouses|sweater|sweaters|knit|knits|knitwear|cardigan|cardigans|hoodie|hoodies|sweatshirt|sweatshirts|turtleneck|vest|vests|pants|trousers|trouser|jeans|denim|shorts|leggings|sweatpants|joggers|suit|suits|swimsuit|bikini|swimwear|bra|bras|lingerie|underwear|boxers|briefs|bodysuit|corset|camisole|cami|pajamas|sleepwear|jumpsuit|romper|apparel|clothing|garment)\b/.test(
+    /\b(dress|dresses|gown|gowns|skirt|skirts|jacket|jackets|coat|coats|overcoat|trench|blazer|blazers|puffer|bomber|parka|fleece|windbreaker|shirt|shirts|t-shirt|tshirts|t-shirts|tee|tees|top|tops|tank|tanks|blouse|blouses|kurti|kurtis|kurta|kurtas|saree|lehenga|co-ord|coord|sweater|sweaters|knit|knits|knitwear|cardigan|cardigans|hoodie|hoodies|sweatshirt|sweatshirts|turtleneck|vest|vests|pants|trousers|trouser|jeans|denim|shorts|leggings|sweatpants|joggers|suit|suits|swimsuit|bikini|swimwear|bra|bras|lingerie|underwear|boxers|briefs|bodysuit|corset|camisole|cami|pajamas|sleepwear|jumpsuit|romper|apparel|clothing|garment)\b/.test(
       t
     )
   ) {
     return 'clothes';
+  }
+
+  // Misc: books, notebooks, stationery, skincare/beauty/grooming, art prints
+  if (
+    /\b(book|books|magazine|magazines|zine|notebook|notebooks|journal|journals|stationery|deodorant|perfume|fragrance|skincare|serum|cleanser|moisturizer|sunscreen|lipstick|lipgloss|mascara|blush|makeup|cosmetic|cosmetics|art print|poster)\b/.test(
+      t
+    )
+  ) {
+    return 'misc';
   }
 
   // Shoes & Accessories: footwear, bags, jewelry, eyewear, headwear, leather goods

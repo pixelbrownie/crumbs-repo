@@ -76,7 +76,8 @@ export async function POST(req: NextRequest) {
       const { data: userCols } = await supabase
         .from('collections')
         .select('name')
-        .eq('user_id', user.id);
+        .eq('user_id', user.id)
+        .eq('kind', 'custom');
       if (userCols && userCols.length > 0) {
         customCategories = userCols
           .map((c: { name: string }) => c.name?.toLowerCase().trim())

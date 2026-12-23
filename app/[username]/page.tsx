@@ -209,6 +209,25 @@ export default function UserProfilePage({
     );
   }, [crumbs]);
 
+  const visibleProfileCategories = useMemo(() => {
+    const customSet = new Set(profileCustomCategories);
+    const counts: Record<string, number> = {};
+    for (const c of crumbs) {
+      const raw = (c.category || 'misc').toLowerCase().trim();
+      const norm = raw === 'curios' ? 'misc' : raw;
+      if (norm && norm !== 'all' && !customSet.has(norm)) {
+        counts[norm] = (counts[norm] || 0) + 1;
+      }
+    }
+    return Object.entries(counts)
+      .sort(([a, countA], [b, countB]) => {
+        if (a === 'misc' && b !== 'misc') return 1;
+        if (b === 'misc' && a !== 'misc') return -1;
+        return countB - countA;
+      })
+      .map(([cat]) => cat as Category);
+  }, [crumbs, profileCustomCategories]);
+
   const displayName = profile?.display_name || cleanUsername;
   const initials = displayName.slice(0, 2).toUpperCase();
 
@@ -393,6 +412,7 @@ export default function UserProfilePage({
                       <CategoryTabs
                         active={activeCategory}
                         onChange={setActiveCategory}
+                        visibleCategories={visibleProfileCategories}
                         customCategories={profileCustomCategories}
                       />
                     </div>
