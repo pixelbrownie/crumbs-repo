@@ -205,7 +205,6 @@ export default function CrumbCard({
                 loading="lazy"
                 decoding="async"
                 referrerPolicy="no-referrer"
-                crossOrigin="anonymous"
                 onLoad={() => setImgLoaded(true)}
                 onError={handleImageError}
                 className="w-full h-auto block object-cover rounded-2xl max-h-[75vh] transition-transform duration-300 ease-out group-hover:scale-[1.015]"

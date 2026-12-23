@@ -118,7 +118,7 @@ export async function enrichCrumb(
         rawStoragePath = cand;
       }
 
-      if (rawStoragePath) {
+      if (rawStoragePath && !rawStoragePath.endsWith('.svg')) {
         try {
           const { data: blob, error: dlErr } = await supabase.storage
             .from('crumb-images')
@@ -162,6 +162,8 @@ export async function enrichCrumb(
         ? 'png'
         : downloaded.mimeType.includes('webp')
         ? 'webp'
+        : downloaded.mimeType.includes('avif')
+        ? 'avif'
         : downloaded.mimeType.includes('svg')
         ? 'svg'
         : 'jpg';

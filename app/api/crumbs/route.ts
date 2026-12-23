@@ -209,19 +209,35 @@ export async function GET(req: NextRequest) {
         .from('crumbs')
         .select('id, product_url, source_domain, original_image_url, image_url, title, enrichment_attempts')
         .eq('user_id', user.id)
-        .eq('status', 'failed')
         .lt('enrichment_attempts', 3)
+        .or('status.eq.failed,original_image_url.is.null,image_url.eq./placeholder.svg')
         .limit(2);
 
       for (const r of retryRows || []) {
-        const cand = r.original_image_url || r.image_url;
+        const cand =
+          r.original_image_url ||
+          (r.image_url && r.image_url !== '/placeholder.svg' && !r.image_url.endsWith('.svg')
+            ? r.image_url
+            : null);
+        let retryCandidates = cand ? [cand] : [];
+        let retryTitle = r.title;
+        let retryDomain = r.source_domain || undefined;
+        if (retryCandidates.length === 0 && r.product_url) {
+          const { scrapeProductPage } = await import('@/lib/scraper');
+          const scraped = await scrapeProductPage(r.product_url);
+          retryCandidates = scraped.imageCandidates;
+          if ((!retryTitle || /checkout what i found/i.test(retryTitle)) && scraped.title) {
+            retryTitle = scraped.title;
+          }
+          if (scraped.sourceDomain) retryDomain = scraped.sourceDomain;
+        }
         await enrichCrumb(supabase, {
           crumbId: r.id,
           userId: user.id,
           productUrl: r.product_url,
-          sourceDomain: r.source_domain || undefined,
-          imageCandidates: cand ? [cand] : [],
-          title: r.title,
+          sourceDomain: retryDomain,
+          imageCandidates: retryCandidates,
+          title: retryTitle,
         });
       }
 

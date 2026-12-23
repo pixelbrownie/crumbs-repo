@@ -30,8 +30,8 @@ export function normalizeAppProductUrl(rawUrl: string): string {
   let target = rawUrl.trim();
 
   // 1. Myntra app mailers or product URLs
-  // e.g. https://www.myntra.com/mailers/product/2275365?utm_source=... -> https://www.myntra.com/2275365
-  const myntraMatch = target.match(/myntra\.com\/(?:mailers\/product|product|checkout\/cart)\/(\d+)/i);
+  // e.g. https://www.myntra.com/mailers/lip-balm/dot-&-key/.../19620546/buy -> https://www.myntra.com/19620546
+  const myntraMatch = target.match(/myntra\.com\/(?:.*\/)?(\d{6,12})(?:\/buy)?(?:\?|$)/i);
   if (myntraMatch) {
     return `https://www.myntra.com/${myntraMatch[1]}`;
   }
@@ -171,10 +171,14 @@ async function tryMicrolinkFallback(url: string, sourceDomain: string): Promise<
       status?: string;
       data?: { title?: string; publisher?: string; image?: { url?: string } };
     };
+    const rawTitle = json?.data?.title ? cleanHtmlTitle(json.data.title) : null;
+    if (rawTitle && /site maintenance|access denied|attention required|just a moment|robot check/i.test(rawTitle)) {
+      return null;
+    }
     const imgUrl = json?.data?.image?.url;
     if (!imgUrl || !isSafePublicUrl(imgUrl)) return null;
     return {
-      title: json?.data?.title ? cleanHtmlTitle(json.data.title) : null,
+      title: rawTitle,
       brand: json?.data?.publisher ? cleanHtmlTitle(json.data.publisher) : null,
       price: null,
       sourceDomain,
@@ -183,6 +187,71 @@ async function tryMicrolinkFallback(url: string, sourceDomain: string): Promise<
   } catch {
     return null;
   }
+}
+
+async function tryAntiBotScraperFallback(url: string, sourceDomain: string): Promise<ScrapedProductData | null> {
+  // Optional ScrapingBee / Firecrawl support for Akamai/Cloudflare-protected stores (e.g. Myntra, Zara, Amazon)
+  const firecrawlKey = process.env.FIRECRAWL_API_KEY?.trim();
+  if (firecrawlKey) {
+    try {
+      const res = await fetch('https://api.firecrawl.dev/v1/scrape', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${firecrawlKey}`,
+        },
+        body: JSON.stringify({ url, formats: ['html'], onlyMainContent: false }),
+        signal: AbortSignal.timeout(12000),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as {
+          data?: { metadata?: { title?: string; ogImage?: string; siteName?: string } };
+        };
+        const ogImage = json?.data?.metadata?.ogImage;
+        if (ogImage && isSafePublicUrl(ogImage)) {
+          return {
+            title: json.data?.metadata?.title ? cleanHtmlTitle(json.data.metadata.title) : null,
+            brand: json.data?.metadata?.siteName ? cleanHtmlTitle(json.data.metadata.siteName) : null,
+            price: null,
+            sourceDomain,
+            imageCandidates: [ogImage],
+          };
+        }
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  const scrapingBeeKey = process.env.SCRAPINGBEE_API_KEY?.trim();
+  if (scrapingBeeKey) {
+    try {
+      const apiUrl = `https://app.scrapingbee.com/api/v1/?api_key=${encodeURIComponent(scrapingBeeKey)}&url=${encodeURIComponent(url)}&render_js=true&premium_proxy=true`;
+      const res = await fetch(apiUrl, { signal: AbortSignal.timeout(15000) });
+      if (res.ok) {
+        const html = await res.text();
+        const ogImg =
+          html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
+          html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i)?.[1];
+        const ogTitle =
+          html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
+          html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1];
+        if (ogImg && isSafePublicUrl(ogImg)) {
+          return {
+            title: ogTitle ? cleanHtmlTitle(ogTitle) : null,
+            brand: null,
+            price: null,
+            sourceDomain,
+            imageCandidates: [ogImg],
+          };
+        }
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  return null;
 }
 
 export async function scrapeProductPage(
@@ -243,6 +312,9 @@ export async function scrapeProductPage(
 
       const microlink = await tryMicrolinkFallback(normalizedUrl, sourceDomain);
       if (microlink) return microlink;
+
+      const antiBot = await tryAntiBotScraperFallback(normalizedUrl, sourceDomain);
+      if (antiBot) return antiBot;
 
       return {
         title: null,
@@ -519,6 +591,20 @@ export async function scrapeProductPage(
           imageCandidates: microlink.imageCandidates,
         };
       }
+      const antiBot = await tryAntiBotScraperFallback(normalizedUrl, sourceDomain);
+      if (antiBot) {
+        return {
+          title: title || antiBot.title,
+          brand: brand || antiBot.brand,
+          price,
+          sourceDomain,
+          imageCandidates: antiBot.imageCandidates,
+        };
+      }
+    }
+
+    if (title && /site maintenance|access denied|attention required|just a moment|robot check/i.test(title)) {
+      title = null;
     }
 
     return {
