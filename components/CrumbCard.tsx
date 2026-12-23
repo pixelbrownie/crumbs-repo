@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { ExternalLink, Trash2, RefreshCw, Sparkles, AlertCircle } from 'lucide-react';
+import { ExternalLink, Trash2, RefreshCw, AlertCircle } from 'lucide-react';
 import { motion } from 'framer-motion';
 import type { Crumb } from '@/types/crumb';
 
@@ -182,14 +182,6 @@ export default function CrumbCard({
             />
           )}
 
-          {/* Pending analysis banner */}
-          {isPending && (
-            <div className="absolute top-2.5 left-2.5 z-20 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-ink/80 text-white text-[10px] tracking-wide font-medium backdrop-blur-md shadow-soft">
-              <Sparkles className="w-3 h-3 animate-spin text-amber-300" />
-              <span>analyzing piece...</span>
-            </div>
-          )}
-
           {/* Failed banner */}
           {isFailed && (
             <div className="absolute top-2.5 left-2.5 z-20 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-rose-500/90 text-white text-[10px] tracking-wide font-medium backdrop-blur-md shadow-soft">
@@ -216,9 +208,7 @@ export default function CrumbCard({
                 crossOrigin="anonymous"
                 onLoad={() => setImgLoaded(true)}
                 onError={handleImageError}
-                className={`w-full h-auto block object-cover rounded-2xl max-h-[75vh] transition-transform duration-300 ease-out group-hover:scale-[1.015] ${
-                  isPending ? 'opacity-85 filter contrast-95' : ''
-                }`}
+                className="w-full h-auto block object-cover rounded-2xl max-h-[75vh] transition-transform duration-300 ease-out group-hover:scale-[1.015]"
                 style={{
                   width: '100%',
                   height: 'auto',
@@ -227,11 +217,6 @@ export default function CrumbCard({
                 }}
               />
             </div>
-          )}
-
-          {/* Soft Shimmer Overlay when pending */}
-          {isPending && (
-            <div className="absolute inset-0 bg-gradient-to-tr from-transparent via-white/20 to-transparent animate-pulse pointer-events-none" />
           )}
 
           {/* Hover overlay */}

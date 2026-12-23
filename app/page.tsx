@@ -151,7 +151,7 @@ export default function DashboardPage() {
               if (prev.some((c) => c.id === newCrumb.id)) return prev;
               return [newCrumb, ...prev];
             });
-            addToast('info', 'piece captured', 'AI is analyzing and tagging...');
+            addToast('success', 'piece added');
             fetchCollections();
           } else if (payload.eventType === 'UPDATE') {
             const updated = payload.new as Crumb;
@@ -159,7 +159,6 @@ export default function DashboardPage() {
               prev.map((c) => (c.id === updated.id ? { ...c, ...updated } : c))
             );
             if (updated.status === 'ready') {
-              addToast('success', 'piece ready', `${updated.category}${updated.brand ? ` · ${updated.brand}` : ''}`);
               fetchCollections();
             }
           } else if (payload.eventType === 'DELETE') {

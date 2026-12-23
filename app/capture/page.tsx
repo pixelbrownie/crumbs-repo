@@ -45,7 +45,8 @@ export default function CaptureBookmarkletPage() {
       body: JSON.stringify({
         product_url: url,
         page_title: title,
-        image_candidates: candidates
+        image_candidates: candidates,
+        defer_enrichment: true
       })
     }).then(function(r){ return r.json(); })
       .then(function(res){

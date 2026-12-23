@@ -211,6 +211,10 @@ export async function enrichCrumb(
 
     // 4. Update the crumb row
     const isSuccess = !!analysis;
+    const mergedTags = analysis
+      ? Array.from(new Set([...(analysis.tags || []), ...(analysis.materials || [])])).slice(0, 12)
+      : undefined;
+
     const updateData = {
       image_url: finalStorageUrl,
       original_image_url: chosenSourceUrl,
@@ -225,17 +229,20 @@ export async function enrichCrumb(
             item_type: analysis.item_type,
             brand: analysis.brand,
             colors: analysis.colors,
-            materials: analysis.materials,
             aesthetic: analysis.aesthetic,
-            tags: analysis.tags,
+            tags: mergedTags,
           }
         : {}),
     };
 
-    await supabase
+    const { error: updateError } = await supabase
       .from('crumbs')
       .update(updateData)
       .eq('id', crumbId);
+
+    if (updateError) {
+      console.error('[lib/enrichment] Failed to update crumb row:', updateError.message);
+    }
 
     // 5. Smart auto-grouping into collections (Phase 6)
     if (analysis) {

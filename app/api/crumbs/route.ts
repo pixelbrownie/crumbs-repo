@@ -1,9 +1,10 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest, NextResponse, after } from 'next/server';
 import { createClient } from '@/lib/supabaseServer';
 import { getCrumbImageUrl } from '@/lib/crumbImages';
 import { AI_CATEGORIES } from '@/types/crumb';
 import { detectCategoryFromText } from '@/lib/ai';
 import { matchesCrumbQuery } from '@/lib/search';
+import { enrichCrumb } from '@/lib/enrichment';
 
 function isHttpUrl(value: unknown): value is string {
   if (typeof value !== 'string') return false;
@@ -154,12 +155,15 @@ export async function POST(req: NextRequest) {
   if (typeof body !== 'object' || body === null) {
     return NextResponse.json({ error: 'A JSON object is required' }, { status: 400 });
   }
-  const { image_url, product_url, category, title } = body as {
+  const { image_url, product_url, category, title, auto_categorize } = body as {
     image_url?: unknown;
     product_url?: unknown;
     category?: unknown;
     title?: unknown;
+    auto_categorize?: unknown;
   };
+
+  const shouldAutoCategorize = auto_categorize === true || category === 'auto';
 
   if (
     !(
@@ -167,9 +171,8 @@ export async function POST(req: NextRequest) {
       isUserImagePath(image_url, user.id)
     ) ||
     !isHttpUrl(product_url) ||
-    typeof category !== 'string' ||
-    !category.trim() ||
-    category.trim().length > 60 ||
+    (!shouldAutoCategorize &&
+      (typeof category !== 'string' || !category.trim() || category.trim().length > 60)) ||
     (title !== undefined && title !== null && typeof title !== 'string')
   ) {
     return NextResponse.json(
@@ -186,21 +189,42 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Unable to prepare the uploaded image' }, { status: 500 });
   }
 
+  const cleanTitle = typeof title === 'string' ? title.slice(0, 100) || null : null;
+  const initialCategory = shouldAutoCategorize
+    ? detectCategoryFromText(`${cleanTitle || ''} ${product_url}`) || 'misc'
+    : (category as string).trim();
+
   const { data, error } = await supabase
     .from('crumbs')
     .insert({
       user_id: user.id,
       image_url,
       product_url,
-      category,
-      title: typeof title === 'string' ? title.slice(0, 100) || null : null,
-      status: 'ready',
+      category: initialCategory === 'curios' ? 'misc' : initialCategory,
+      title: cleanTitle,
+      status: shouldAutoCategorize ? 'pending' : 'ready',
     })
     .select()
     .single();
 
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
+  }
+
+  if (shouldAutoCategorize && data) {
+    after(async () => {
+      try {
+        await enrichCrumb(supabase, {
+          crumbId: data.id,
+          userId: user.id,
+          productUrl: product_url,
+          imageCandidates: [image_url],
+          title: cleanTitle,
+        });
+      } catch (err) {
+        console.warn('[crumbs] Background categorization error:', err);
+      }
+    });
   }
 
   return NextResponse.json(

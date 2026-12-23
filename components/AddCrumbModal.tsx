@@ -24,7 +24,6 @@ export default function AddCrumbModal({ onAdd, customCategories = [] }: AddCrumb
   const [title, setTitle] = useState('');
   const [isDragging, setIsDragging] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [aiStatus, setAiStatus] = useState<'idle' | 'thinking' | 'done'>('idle');
   const [selectedCategory, setSelectedCategory] = useState<string>('auto');
   const [isCropping, setIsCropping] = useState(false);
   const [error, setError] = useState<string>('');
@@ -67,7 +66,6 @@ export default function AddCrumbModal({ onAdd, customCategories = [] }: AddCrumb
       setTitle('');
       setSelectedCategory('auto');
       setError('');
-      setAiStatus('idle');
     }, 300);
   };
 
@@ -133,7 +131,6 @@ export default function AddCrumbModal({ onAdd, customCategories = [] }: AddCrumb
     try {
       // 1. Upload image if file mode or cropped data URI
       let finalImageUrl = imageUrl.trim();
-      let imageBase64: string | undefined;
 
       if (imagePreview.startsWith('data:') || (inputMode === 'file' && imageFile)) {
         let fileToUpload = imageFile;
@@ -154,46 +151,19 @@ export default function AddCrumbModal({ onAdd, customCategories = [] }: AddCrumb
           }
           const { path } = await uploadRes.json() as { path: string };
           finalImageUrl = path;
-          imageBase64 = imagePreview;
         }
       }
 
-      // 2. Determine category
-      let finalCategory: string;
-      if (selectedCategory && selectedCategory !== 'auto') {
-        finalCategory = selectedCategory;
-      } else {
-        setAiStatus('thinking');
-        const catRes = await fetch('/api/categorize', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            imageUrl: inputMode === 'url' ? finalImageUrl : undefined,
-            imageBase64: imageBase64,
-            title: title.trim() || undefined,
-            productUrl: productUrl.trim(),
-          }),
-        });
-        const catResult = await catRes.json();
-        if (!catRes.ok) {
-          throw new Error(catResult.error ?? 'Could not categorize this item.');
-        }
-        const { category } = catResult as { category?: string };
-        if (typeof category !== 'string') {
-          throw new Error('Could not categorize this item.');
-        }
-        finalCategory = category;
-        setAiStatus('done');
-      }
-
-      // 3. Save crumb
+      // 2. Save immediately; when category is 'auto', categorization runs silently in the background
+      const isAuto = !selectedCategory || selectedCategory === 'auto';
       const saveRes = await fetch('/api/crumbs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           image_url: finalImageUrl,
           product_url: productUrl.trim(),
-          category: finalCategory,
+          category: isAuto ? 'auto' : selectedCategory,
+          auto_categorize: isAuto,
           title: title.trim() || null,
         }),
       });
@@ -205,11 +175,11 @@ export default function AddCrumbModal({ onAdd, customCategories = [] }: AddCrumb
 
       const { crumb } = await saveRes.json();
       onAdd(crumb);
+      setIsSubmitting(false);
       handleClose();
     } catch (err) {
       console.error(err);
       setError(err instanceof Error ? err.message : 'Something went wrong. Try again.');
-      setAiStatus('idle');
     } finally {
       setIsSubmitting(false);
     }
@@ -489,21 +459,6 @@ export default function AddCrumbModal({ onAdd, customCategories = [] }: AddCrumb
                     </motion.p>
                   )}
 
-                  {/* AI status pill */}
-                  <AnimatePresence>
-                    {aiStatus === 'thinking' && (
-                      <motion.div
-                        initial={{ opacity: 0, y: 4 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, y: -4 }}
-                        className="flex items-center gap-2 px-3.5 py-2.5 bg-surface rounded-xl border border-border"
-                      >
-                        <Loader2 className="w-3.5 h-3.5 text-muted animate-spin" />
-                        <span className="text-xs text-muted italic">crumbs AI is sorting...</span>
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
-
                   {/* Submit */}
                   <button
                     type="submit"
@@ -514,7 +469,7 @@ export default function AddCrumbModal({ onAdd, customCategories = [] }: AddCrumb
                     {isSubmitting ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin" />
-                        adding...
+                        saving...
                       </>
                     ) : (
                       'add to board'

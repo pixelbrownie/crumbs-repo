@@ -14,6 +14,7 @@ const CaptureInputSchema = z.object({
   selected_image_url: z.string().nullable().optional(),
   page_meta: z.record(z.string(), z.unknown()).optional(),
   category: z.string().optional(),
+  defer_enrichment: z.boolean().optional(),
 });
 
 // Simple in-memory rate limiter per user (30 requests/minute)
@@ -111,7 +112,14 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const { product_url, page_title, selected_image_url, image_candidates = [], page_meta } = parsed.data;
+  const {
+    product_url,
+    page_title,
+    selected_image_url,
+    image_candidates = [],
+    page_meta,
+    defer_enrichment = false,
+  } = parsed.data;
 
   // 4. Deduplicate: if this user already captured this product_url, return existing crumb
   const { data: existingCrumb } = await supabase
@@ -142,8 +150,9 @@ export async function POST(req: NextRequest) {
     sourceDomain = 'unknown';
   }
 
-  // If no image candidates were supplied, scrape the page server-side
-  if (candidates.length === 0) {
+  // If no image candidates were supplied and caller needs immediate image, scrape synchronously;
+  // when defer_enrichment is true, skip blocking scrape so the user returns immediately.
+  if (candidates.length === 0 && !defer_enrichment) {
     const scraped = await scrapeProductPage(product_url);
     candidates = scraped.imageCandidates;
     if (!finalTitle && scraped.title) finalTitle = scraped.title;
@@ -199,25 +208,28 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  // 7. Perform enrichment reliably within the execution window so Vercel doesn't kill it
-  try {
-    await Promise.race([
-      enrichCrumb(supabase, {
-        crumbId: newCrumb.id,
-        userId,
-        productUrl: product_url,
-        sourceDomain,
-        imageCandidates: candidates,
-        title: finalTitle,
-        pageMeta: page_meta,
-      }),
-      new Promise((resolve) => setTimeout(resolve, 4000)),
-    ]);
-  } catch (enrichErr) {
-    console.warn('[capture] Synchronous enrichment window passed:', enrichErr);
+  // 7. When defer_enrichment is false, run a short synchronous enrichment window;
+  // when defer_enrichment is true, return immediately and enrich silently in after().
+  if (!defer_enrichment) {
+    try {
+      await Promise.race([
+        enrichCrumb(supabase, {
+          crumbId: newCrumb.id,
+          userId,
+          productUrl: product_url,
+          sourceDomain,
+          imageCandidates: candidates,
+          title: finalTitle,
+          pageMeta: page_meta,
+        }),
+        new Promise((resolve) => setTimeout(resolve, 4000)),
+      ]);
+    } catch (enrichErr) {
+      console.warn('[capture] Synchronous enrichment window passed:', enrichErr);
+    }
   }
 
-  // Ensure Vercel serverless keeps context alive if trailing operations remain
+  // Run scraping, image rehosting, and AI categorization silently in the background
   after(async () => {
     try {
       const { data: check } = await supabase
@@ -227,13 +239,31 @@ export async function POST(req: NextRequest) {
         .single();
 
       if (check?.status === 'pending') {
+        let bgCandidates = [...candidates];
+        let bgTitle = finalTitle;
+        let bgDomain = sourceDomain;
+
+        if (bgCandidates.length === 0) {
+          try {
+            const scraped = await scrapeProductPage(product_url);
+            bgCandidates = scraped.imageCandidates;
+            if (!bgTitle && scraped.title) {
+              bgTitle = scraped.title;
+              await supabase.from('crumbs').update({ title: bgTitle }).eq('id', newCrumb.id);
+            }
+            if (scraped.sourceDomain) bgDomain = scraped.sourceDomain;
+          } catch (scrapeErr) {
+            console.warn('[capture] Background scrape error:', scrapeErr);
+          }
+        }
+
         await enrichCrumb(supabase, {
           crumbId: newCrumb.id,
           userId,
           productUrl: product_url,
-          sourceDomain,
-          imageCandidates: candidates,
-          title: finalTitle,
+          sourceDomain: bgDomain,
+          imageCandidates: bgCandidates,
+          title: bgTitle,
           pageMeta: page_meta,
         });
       }
