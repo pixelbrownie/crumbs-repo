@@ -121,9 +121,28 @@ export default function DashboardPage() {
 
   const hasLoadedOnceRef = useRef(false);
 
-  // Trigger crumb fetch when category/collection change (immediate)
+  // Trigger crumb fetch & auto-sync native Android share token when running inside Crumbs APK
   useEffect(() => {
     if (!user) return;
+
+    const nativeBridge = (window as unknown as { CrumbsNative?: { saveCaptureToken?: (t: string) => void } })
+      .CrumbsNative;
+    if (nativeBridge?.saveCaptureToken && !localStorage.getItem('crumbs_native_token_synced')) {
+      fetch('/api/capture/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: 'android share' }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (data?.token) {
+            nativeBridge.saveCaptureToken?.(data.token);
+            localStorage.setItem('crumbs_native_token_synced', '1');
+          }
+        })
+        .catch(() => {});
+    }
+
     fetchCollections();
     const showSpinner = !hasLoadedOnceRef.current;
     hasLoadedOnceRef.current = true;

@@ -4,7 +4,6 @@ export const dynamic = 'force-dynamic';
 
 import { Suspense, useEffect, useState, useRef } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { createClient } from '@/lib/supabase';
 import { Check, AlertCircle, ArrowRight } from 'lucide-react';
 import Link from 'next/link';
 
@@ -62,9 +61,9 @@ function extractUrlAndTitleFromShare(
 function ShareHandler() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const supabase = createClient();
 
-  const [status, setStatus] = useState<'saving' | 'saved' | 'error'>('saving');
+  // Stay silent (no "saving to crumbs..." screen) while dispatching & closing immediately
+  const [viewState, setViewState] = useState<'silent' | 'fallback-saved' | 'error'>('silent');
   const [errorMessage, setErrorMessage] = useState('');
   const hasStartedRef = useRef(false);
 
@@ -80,19 +79,13 @@ function ShareHandler() {
       const { targetUrl, cleanTitle, imageCandidates } = extractUrlAndTitleFromShare(rawText, rawUrl, rawTitle);
 
       if (!targetUrl) {
-        setStatus('error');
+        setViewState('error');
         setErrorMessage('No valid product link found in the shared content.');
         return;
       }
 
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) {
-        const fullCurrentPath = `/share?${searchParams.toString()}`;
-        router.push(`/login?redirect=${encodeURIComponent(fullCurrentPath)}`);
-        return;
-      }
-
       try {
+        // Call same-origin /api/capture directly (skip client-side supabase.auth.getUser() which can stall on mobile)
         const res = await fetch('/api/capture', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -105,27 +98,34 @@ function ShareHandler() {
           }),
         });
 
-        const data = await res.json().catch(() => null);
+        if (res.status === 401) {
+          const fullCurrentPath = `/share?${searchParams.toString()}`;
+          router.replace(`/login?redirect=${encodeURIComponent(fullCurrentPath)}`);
+          return;
+        }
+
         if (!res.ok) {
+          const data = await res.json().catch(() => null);
           throw new Error(data?.error || 'Failed to save product');
         }
 
-        setStatus('saved');
+        // Immediately try closing or stepping back so the user returns to their scrolling app
+        try {
+          window.close();
+        } catch {
+          // ignore
+        }
+        if (typeof window !== 'undefined' && window.history.length > 1) {
+          window.history.back();
+        }
 
-        // Attempt to close the share sheet/tab so the user stays in their previous app/site
+        // Only if the mobile OS/PWA blocks window.close(), show a minimal dismiss hint
         setTimeout(() => {
-          try {
-            window.close();
-          } catch {
-            // ignore
-          }
-          if (typeof window !== 'undefined' && window.history.length > 1) {
-            window.history.back();
-          }
-        }, 450);
+          setViewState('fallback-saved');
+        }, 400);
       } catch (err) {
         console.error('[share] Error saving piece:', err);
-        setStatus('error');
+        setViewState('error');
         setErrorMessage(
           err instanceof Error
             ? err.message
@@ -135,48 +135,22 @@ function ShareHandler() {
     }
 
     handleIncomingShare();
-  }, [searchParams, supabase, router]);
+  }, [searchParams, router]);
 
-  return (
-    <div className="w-full max-w-xs mx-auto p-5 bg-surface border border-border/80 rounded-3xl shadow-modal text-center animate-in fade-in zoom-in-95 duration-150">
-      {status === 'saving' && (
-        <div className="py-3 flex flex-col items-center gap-2">
-          <div className="w-9 h-9 rounded-full bg-canvas border border-border flex items-center justify-center">
-            <span className="w-2.5 h-2.5 rounded-full bg-ink animate-ping" />
-          </div>
-          <p className="text-xs font-medium text-ink">saving to crumbs...</p>
-        </div>
-      )}
+  if (viewState === 'silent') {
+    return null;
+  }
 
-      {status === 'saved' && (
+  if (viewState === 'error') {
+    return (
+      <div className="w-full max-w-xs mx-auto p-5 bg-surface border border-border/80 rounded-3xl shadow-modal text-center">
         <div className="py-2 space-y-3">
-          <div className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-semibold">
-            <Check className="w-3.5 h-3.5" />
-            <span>saved to crumbs</span>
-          </div>
-          <p className="text-xs text-muted leading-relaxed">
-            you can go right back to browsing — we&apos;ve added it to your board.
-          </p>
-          <Link
-            href="/"
-            className="inline-flex items-center justify-center gap-1.5 w-full py-2 bg-ink text-white text-xs font-medium rounded-full hover:bg-ink/90 transition-colors"
-          >
-            <span>open board</span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </Link>
-        </div>
-      )}
-
-      {status === 'error' && (
-        <div className="py-3 space-y-3">
           <div className="w-11 h-11 mx-auto flex items-center justify-center rounded-2xl bg-rose-50 text-rose-500 border border-rose-200">
             <AlertCircle className="w-5 h-5" />
           </div>
           <div>
             <h2 className="text-sm font-semibold text-ink">could not save piece</h2>
-            <p className="text-xs text-muted mt-1 leading-relaxed">
-              {errorMessage}
-            </p>
+            <p className="text-xs text-muted mt-1 leading-relaxed">{errorMessage}</p>
           </div>
           <Link
             href="/"
@@ -185,7 +159,44 @@ function ShareHandler() {
             go to board
           </Link>
         </div>
-      )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="w-full max-w-xs mx-auto p-5 bg-surface border border-border/80 rounded-3xl shadow-modal text-center animate-in fade-in duration-150">
+      <div className="py-1 space-y-3">
+        <div className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-semibold">
+          <Check className="w-3.5 h-3.5" />
+          <span>saved in background</span>
+        </div>
+        <p className="text-xs text-muted leading-relaxed">
+          swipe back to keep scrolling — we&apos;re categorizing it for you.
+        </p>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              try {
+                window.close();
+              } catch {
+                // ignore
+              }
+              if (window.history.length > 1) window.history.back();
+            }}
+            className="flex-1 py-2 border border-border bg-canvas text-ink text-xs font-medium rounded-full cursor-pointer"
+          >
+            close
+          </button>
+          <Link
+            href="/"
+            className="flex-1 inline-flex items-center justify-center gap-1 py-2 bg-ink text-white text-xs font-medium rounded-full hover:bg-ink/90 transition-colors"
+          >
+            <span>board</span>
+            <ArrowRight className="w-3 h-3" />
+          </Link>
+        </div>
+      </div>
     </div>
   );
 }
@@ -193,13 +204,7 @@ function ShareHandler() {
 export default function SharePage() {
   return (
     <div className="min-h-dvh bg-canvas flex items-center justify-center px-4 py-8">
-      <Suspense
-        fallback={
-          <div className="text-center text-xs text-muted">
-            saving to crumbs...
-          </div>
-        }
-      >
+      <Suspense fallback={null}>
         <ShareHandler />
       </Suspense>
     </div>
